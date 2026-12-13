@@ -78,8 +78,13 @@ function MinionThink(hMinionUnit)
     if U.IsValidUnit(bot) and GetUnitToUnitDistance(hMinionUnit, bot) > 450 then
         hMinionUnit:Action_AttackMove(bot:GetLocation())
     else
-        local lane = bot:GetAssignedLane() or LANE_MID
-        local front = GetLaneFrontLocation(bot:GetTeam(), lane, 0)
-        hMinionUnit:Action_AttackMove(front)
+        local lane = bot:GetAssignedLane()
+        if not lane or lane == LANE_NONE or lane == 0 then
+            lane = LANE_MID
+        end
+        local front = M.GetSafeLaneFront(bot:GetTeam(), lane, 0)
+        if front then
+            hMinionUnit:Action_AttackMove(front)
+        end
     end
 end

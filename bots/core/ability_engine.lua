@@ -85,8 +85,7 @@ end
 local function canHitTargetWithMagicImmunity(ability, target)
     if not target:IsMagicImmune() then return true end
     local flags = ability:GetTargetFlags() or 0
-    if DOTA_UNIT_TARGET_FLAG_MAGIC_IMMUNE_ENEMIES
-        and U.HasFlag(flags, DOTA_UNIT_TARGET_FLAG_MAGIC_IMMUNE_ENEMIES) then
+    if C.FLAG_MAGIC_IMMUNE and U.HasFlag(flags, C.FLAG_MAGIC_IMMUNE) then
         return true
     end
     local dmgType = ability:GetDamageType() or DAMAGE_TYPE_MAGICAL
@@ -132,8 +131,8 @@ local function evaluateAbility(bot, ab, enemies, allies, creeps, fight)
     local hpPct = U.GetHealthPct(bot)
 
     -- 1. AUTOCAST ORBS (Drow Frost Arrows, Viper Poison Attack, Clinkz, OD, Silencer, etc.)
-    if ab.GetAutoCastState and DOTA_ABILITY_BEHAVIOR_AUTOCAST
-        and U.HasFlag(beh, DOTA_ABILITY_BEHAVIOR_AUTOCAST) then
+    if ab.GetAutoCastState and C.BEHAVIOR_AUTOCAST
+        and U.HasFlag(beh, C.BEHAVIOR_AUTOCAST) then
         local wantAuto = (mode == BOT_MODE_ATTACK or mode == BOT_MODE_ROSHAN) and mpPct > 0.25
         if ab:GetAutoCastState() ~= wantAuto then
             ab:ToggleAutoCast()
@@ -142,7 +141,7 @@ local function evaluateAbility(bot, ab, enemies, allies, creeps, fight)
     end
 
     -- 2. TOGGLE ABILITIES (Medusa Mana Shield, Leshrac Pulse Nova, Pudge Rot, Voodoo Restoration)
-    if ab:IsToggle() or (DOTA_ABILITY_BEHAVIOR_TOGGLE and U.HasFlag(beh, DOTA_ABILITY_BEHAVIOR_TOGGLE)) then
+    if ab:IsToggle() or (C.BEHAVIOR_TOGGLE and U.HasFlag(beh, C.BEHAVIOR_TOGGLE)) then
         local state = ab:GetToggleState()
         local isSelfHarm = string.find(name, "rot") ~= nil
         local shouldBeOn = false
@@ -160,14 +159,14 @@ local function evaluateAbility(bot, ab, enemies, allies, creeps, fight)
     end
 
     -- Helper flags
-    local isUnitTarget  = DOTA_ABILITY_BEHAVIOR_UNIT_TARGET and U.HasFlag(beh, DOTA_ABILITY_BEHAVIOR_UNIT_TARGET)
-    local isPointTarget = DOTA_ABILITY_BEHAVIOR_POINT       and U.HasFlag(beh, DOTA_ABILITY_BEHAVIOR_POINT)
-    local isNoTarget    = DOTA_ABILITY_BEHAVIOR_NO_TARGET   and U.HasFlag(beh, DOTA_ABILITY_BEHAVIOR_NO_TARGET)
-    local targetsEnemy  = DOTA_UNIT_TARGET_TEAM_ENEMY       and U.HasFlag(targetTeam, DOTA_UNIT_TARGET_TEAM_ENEMY)
-    local targetsAlly   = DOTA_UNIT_TARGET_TEAM_FRIENDLY    and U.HasFlag(targetTeam, DOTA_UNIT_TARGET_TEAM_FRIENDLY)
-    local targetsHero   = (targetType == 0) or (DOTA_UNIT_TARGET_HERO and U.HasFlag(targetType, DOTA_UNIT_TARGET_HERO))
-    local targetsCreep  = DOTA_UNIT_TARGET_CREEP            and U.HasFlag(targetType, DOTA_UNIT_TARGET_CREEP)
-    local targetsTree   = DOTA_UNIT_TARGET_TREE             and U.HasFlag(targetType, DOTA_UNIT_TARGET_TREE)
+    local isUnitTarget  = C.BEHAVIOR_UNIT_TARGET and U.HasFlag(beh, C.BEHAVIOR_UNIT_TARGET)
+    local isPointTarget = C.BEHAVIOR_POINT       and U.HasFlag(beh, C.BEHAVIOR_POINT)
+    local isNoTarget    = C.BEHAVIOR_NO_TARGET   and U.HasFlag(beh, C.BEHAVIOR_NO_TARGET)
+    local targetsEnemy  = C.TARGET_TEAM_ENEMY    and U.HasFlag(targetTeam, C.TARGET_TEAM_ENEMY)
+    local targetsAlly   = C.TARGET_TEAM_FRIENDLY and U.HasFlag(targetTeam, C.TARGET_TEAM_FRIENDLY)
+    local targetsHero   = (targetType == 0) or (C.TARGET_HERO and U.HasFlag(targetType, C.TARGET_HERO))
+    local targetsCreep  = C.TARGET_CREEP         and U.HasFlag(targetType, C.TARGET_CREEP)
+    local targetsTree   = C.TARGET_TREE          and U.HasFlag(targetType, C.TARGET_TREE)
 
     if targetsTree and not targetsHero then
         return nil -- Tree-only spells skipped by generic pass

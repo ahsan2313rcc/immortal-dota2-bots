@@ -14,6 +14,20 @@ local R = {}
 local roleCache = {}
 local chatRoleOverrides = {}
 local lastComputeTime = {}
+local chatInstalled = false
+
+local function ensureChatListener()
+    if chatInstalled or not InstallChatCallback then return end
+    chatInstalled = true
+    InstallChatCallback(function(t)
+        if not t or not t.string or not t.player_id then return end
+        local msg = string.lower(t.string)
+        local posStr = string.match(msg, "^!pos%s*([1-5])")
+        if posStr then
+            R.SetChatRoleOverride(t.player_id, tonumber(posStr))
+        end
+    end)
+end
 
 function R.SetChatRoleOverride(playerID, role)
     if role >= 1 and role <= 5 then
@@ -24,6 +38,7 @@ end
 
 -- Assigns optimal Pos 1..5 to a team's 5 players using greedy max-affinity matching
 function R.ComputeTeamRoles(team)
+    ensureChatListener()
     local now = GameTime and GameTime() or 0
     if roleCache[team] and lastComputeTime[team] and (now - lastComputeTime[team]) < 5.0 then
         return roleCache[team]
@@ -131,15 +146,15 @@ function R.GetRoleLane(team, role)
     end
 end
 
--- Returns lane assignment table expected by hero_selection.lua UpdateLaneAssignments()
+-- Returns 1-indexed lane assignment table { [1]..[5] } expected by Dota 2 Bot API
 function R.BuildLaneAssignments(team)
     local players = GetTeamPlayers(team) or {}
     local roles = R.ComputeTeamRoles(team)
     local lanes = {}
 
     if GetGameMode and GetGameMode() == GAMEMODE_1V1MID then
-        for i = 1, #players do
-            lanes[players[i]] = LANE_MID
+        for i = 1, math.max(5, #players) do
+            lanes[i] = LANE_MID
         end
         return lanes
     end
@@ -147,7 +162,7 @@ function R.BuildLaneAssignments(team)
     for i = 1, #players do
         local pid = players[i]
         local role = roles[pid] or i
-        lanes[pid] = R.GetRoleLane(team, role)
+        lanes[i] = R.GetRoleLane(team, role)
     end
     return lanes
 end

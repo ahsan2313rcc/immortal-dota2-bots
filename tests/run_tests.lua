@@ -97,10 +97,11 @@ end
 assertTrue(heroCount >= 120, "Hero database covers >= 120 heroes (found " .. heroCount .. ")")
 
 dofile(Mock.SCRIPT_DIR .. "/hero_selection.lua")
-Mock.world.gameTime = 20
+Mock.world.gameTime = -75
 for team = TEAM_RADIANT, TEAM_DIRE do
     Mock.world.currentTeam = team
     for step = 1, 6 do
+        Mock.world.gameTime = Mock.world.gameTime + 0.7
         Think()
     end
 end
@@ -117,7 +118,7 @@ for pid = 0, 9 do
 end
 assertEq(uniqueCount, 10, "All 10 drafted heroes are unique")
 
--- Verify deterministic Pos 1-5 uniqueness & lane assignments
+-- Verify deterministic Pos 1-5 uniqueness & 1-indexed lane assignments
 Mock.world.currentTeam = TEAM_RADIANT
 local radiantRoles = R.ComputeTeamRoles(TEAM_RADIANT)
 local roleSet = {}
@@ -125,7 +126,7 @@ for pid = 0, 4 do roleSet[radiantRoles[pid]] = true end
 for r = 1, 5 do assertTrue(roleSet[r], "Radiant has unique Pos " .. r) end
 
 local laneMap = UpdateLaneAssignments()
-assertTrue(laneMap[0] ~= nil and laneMap[4] ~= nil, "UpdateLaneAssignments assigns all Radiant slots")
+assertTrue(laneMap[0] == nil and laneMap[1] ~= nil and laneMap[5] ~= nil, "UpdateLaneAssignments returns 1-indexed [1..5] slots")
 print("  Drafted 10 unique heroes across balanced Pos 1-5 roles (DB size: " .. heroCount .. ")")
 
 --------------------------------------------------------------------------------
@@ -697,6 +698,103 @@ assertTrue(AE.ThinkHeroCombo(void), "Faceless Void casts clean 2-man Chronospher
 assertEq(void._actions[1].a, "faceless_void_chronosphere", "Void casts Chronosphere cleanly")
 
 print("  Verified Bex & Bogg (128th hero), zero-overlap chain-stuns, Eul's wake-ups, team wombo-combos & anti-grief!")
+
+--------------------------------------------------------------------------------
+-- TEST 9: Strict Dota 2 Sandbox Verification (No pcall, No bit, No Vector in Draft, LANE_NONE=0)
+--------------------------------------------------------------------------------
+section("9. Strict Dota 2 Bot Sandbox & Edge-Case Verification")
+
+-- 9A: Verify core/utils.lua loads and BitAnd/HasFlag work with pcall=nil AND bit=nil
+local savedPcall = _G.pcall
+local savedBit   = _G.bit
+local savedUtils = package.loaded[GetScriptDirectory() .. "/core/utils"]
+package.loaded[GetScriptDirectory() .. "/core/utils"] = nil
+_G.pcall = nil
+_G.bit   = nil
+local okSandbox, U_sandbox = savedPcall(require, GetScriptDirectory() .. "/core/utils")
+_G.pcall = savedPcall
+_G.bit   = savedBit
+package.loaded[GetScriptDirectory() .. "/core/utils"] = savedUtils
+assertTrue(okSandbox and type(U_sandbox) == "table", "core/utils.lua loads cleanly when pcall=nil and bit=nil")
+if okSandbox then
+    local savedBit2 = _G.bit
+    _G.bit = nil
+    assertEq(U_sandbox.BitAnd(0x18, 0x08), 8, "Pure Lua BitAnd matches bit 8")
+    assertTrue(U_sandbox.HasFlag(4 + 16 + 32, 16), "Pure Lua HasFlag detects POINT flag")
+    assertTrue(not U_sandbox.HasFlag(4 + 16, 8), "Pure Lua HasFlag rejects absent UNIT_TARGET flag")
+    -- Negative 32-bit signed behavior mask (common in Dota 2 VScript!)
+    assertTrue(U_sandbox.HasFlag(-2147483640, 8), "Pure Lua HasFlag handles negative 32-bit Dota flags")
+    _G.bit = savedBit2
+end
+
+-- 9B: Verify hero_selection.lua loads & picks all 5 heroes even with Vector=nil, frozen negative GameTime,
+-- IsPlayerInHeroSelectionControl=false, AND auto-retries when SelectHero rejects the first hero!
+local savedVector = _G.Vector
+local savedControl = _G.IsPlayerInHeroSelectionControl
+local savedSelectHero = _G.SelectHero
+local savedSelected = Mock.world.selectedHeroes
+Mock.world.selectedHeroes = {}
+Mock.world.currentTeam = TEAM_RADIANT
+Mock.world.gameTime = -90
+_G.Vector = nil
+_G.IsPlayerInHeroSelectionControl = function() return false end
+
+local rejectedFirst = {}
+_G.SelectHero = function(pid, heroName)
+    if pid == 0 and not rejectedFirst[pid] then
+        rejectedFirst[pid] = heroName -- Simulate engine rejecting first hero pick
+        return
+    end
+    Mock.world.selectedHeroes[pid] = heroName
+end
+
+local hsEnv = setmetatable({}, { __index = _G })
+local hsChunk = assert(loadfile(Mock.SCRIPT_DIR .. "/hero_selection.lua"))
+setfenv(hsChunk, hsEnv)
+hsChunk()
+
+-- Run with completely FROZEN clock (-90) for 100 frames
+for tick = 1, 100 do
+    hsEnv.Think()
+end
+
+local pickedCount = 0
+for pid = 0, 4 do
+    local hn = GetSelectedHeroName(pid)
+    if hn and hn ~= "" then pickedCount = pickedCount + 1 end
+end
+assertEq(pickedCount, 5, "hero_selection.lua picks all 5 Radiant bots with Vector=nil, frozen clock=-90 & control=false")
+assertTrue(GetSelectedHeroName(0) ~= rejectedFirst[0], "hero_selection.lua blacklists rejected hero and retries cleanly")
+
+local sandboxLanes = hsEnv.UpdateLaneAssignments()
+assertTrue(sandboxLanes[1] ~= nil and sandboxLanes[5] ~= nil and sandboxLanes[0] == nil,
+    "hero_selection.lua UpdateLaneAssignments returns 1-indexed [1..5] without Vector")
+
+_G.Vector = savedVector
+_G.IsPlayerInHeroSelectionControl = savedControl
+_G.SelectHero = savedSelectHero
+Mock.world.selectedHeroes = savedSelected
+
+-- 9C: Verify mode_laning_generic.lua handles LANE_NONE (0) truthy bug and moves bot cleanly!
+local laningEnv = setmetatable({}, { __index = _G })
+local laningChunk = assert(loadfile(Mock.SCRIPT_DIR .. "/mode_laning_generic.lua"))
+setfenv(laningChunk, laningEnv)
+laningChunk()
+
+local laneNoneBot = Mock.NewUnit({
+    name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0,
+    loc = Vector(-6800, -6400, 384), lane = LANE_NONE,
+})
+Mock.world.heroes = { laneNoneBot }
+Mock.world.currentBot = laneNoneBot
+Mock.world.dotaTime = -20
+Mock.world.gameTime = 10
+laningEnv.Think()
+assertTrue(#laneNoneBot._actions >= 1 and laneNoneBot._actions[1].kind == "move"
+    and laneNoneBot._actions[1].a ~= nil and (laneNoneBot._actions[1].a.x ~= 0 or laneNoneBot._actions[1].a.y ~= 0),
+    "mode_laning_generic.lua moves bot to role lane when GetAssignedLane() returns LANE_NONE (0)")
+
+print("  Verified strict Dota 2 sandbox safety (no pcall/bit/Vector, frozen negative clock, retry, LANE_NONE=0)!")
 
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))

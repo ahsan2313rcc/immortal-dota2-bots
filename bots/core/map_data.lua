@@ -10,11 +10,18 @@ local U = require(GetScriptDirectory() .. "/core/utils")
 
 local M = {}
 
+local function V(x, y, z)
+    if Vector then
+        return Vector(x, y, z)
+    end
+    return { x = x, y = y, z = z }
+end
+
 --------------------------------------------------------------------------------
 -- Base & Fountain Coordinates
 --------------------------------------------------------------------------------
-M.RADIANT_FOUNTAIN = Vector(-7160, -6680, 384)
-M.DIRE_FOUNTAIN    = Vector( 7030,  6450, 384)
+M.RADIANT_FOUNTAIN = V(-7160, -6680, 384)
+M.DIRE_FOUNTAIN    = V( 7030,  6450, 384)
 
 function M.GetTeamFountain(team)
     if team == TEAM_RADIANT then
@@ -50,8 +57,8 @@ end
 --------------------------------------------------------------------------------
 -- Roshan River Pits (7.38+ Wandering Waters / 7.41):
 -- Starts in Bottom Pit; Daytime = Bottom River Pit, Nighttime = Top River Pit
-M.ROSHAN_PIT_BOT = Vector( 2650, -2100, 0)
-M.ROSHAN_PIT_TOP = Vector(-2850,  2280, 0)
+M.ROSHAN_PIT_BOT = V( 2650, -2100, 0)
+M.ROSHAN_PIT_TOP = V(-2850,  2280, 0)
 
 function M.GetRoshanLocation()
     if DotaTime() < 900 then
@@ -72,8 +79,8 @@ end
 -- Tormentor Chasms (Patch 7.41: switched preference!
 -- Daytime = South-East (Radiant side / Bottom Chasm),
 -- Nighttime = North-West (Dire side / Top Chasm))
-M.TORMENTOR_BOT = Vector( 7100, -7050, 128)
-M.TORMENTOR_TOP = Vector(-7250,  6900, 128)
+M.TORMENTOR_BOT = V( 7100, -7050, 128)
+M.TORMENTOR_TOP = V(-7250,  6900, 128)
 
 function M.GetTormentorLocation()
     if M.IsDaytime() then
@@ -84,8 +91,8 @@ end
 
 -- Shrines of Wisdom (7.38-7.41: offlane side jungles, activate every 7 min,
 -- stand within 300 units for 3s uncontested)
-M.WISDOM_SHRINE_RADIANT = Vector(-6200,  1100, 128)
-M.WISDOM_SHRINE_DIRE    = Vector( 6150, -1150, 128)
+M.WISDOM_SHRINE_RADIANT = V(-6200,  1100, 128)
+M.WISDOM_SHRINE_DIRE    = V( 6150, -1150, 128)
 
 function M.GetTeamWisdomShrine(team)
     if team == TEAM_RADIANT then
@@ -102,8 +109,8 @@ function M.GetEnemyWisdomShrine(team)
 end
 
 -- Lotus Pools (7.38-7.41: near sidelanes, every 3 min, stand uncontested)
-M.LOTUS_POOL_TOP = Vector(-7450,  4650, 128)
-M.LOTUS_POOL_BOT = Vector( 7450, -4650, 128)
+M.LOTUS_POOL_TOP = V(-7450,  4650, 128)
+M.LOTUS_POOL_BOT = V( 7450, -4650, 128)
 
 function M.GetLaneLotusPool(lane)
     if lane == LANE_TOP then return M.LOTUS_POOL_TOP end
@@ -112,14 +119,14 @@ function M.GetLaneLotusPool(lane)
 end
 
 -- Twin Gates (top-left & bottom-right outer corners)
-M.TWIN_GATE_TOP = Vector(-7850,  7450, 128)
-M.TWIN_GATE_BOT = Vector( 7850, -7450, 128)
+M.TWIN_GATE_TOP = V(-7850,  7450, 128)
+M.TWIN_GATE_BOT = V( 7850, -7450, 128)
 
 --------------------------------------------------------------------------------
 -- Runes (Dynamic via API with 7.41 fallback coordinates)
 --------------------------------------------------------------------------------
-M.POWER_RUNE_TOP = Vector(-1640,  1112, 0)
-M.POWER_RUNE_BOT = Vector( 1180, -1220, 0)
+M.POWER_RUNE_TOP = V(-1640,  1112, 0)
+M.POWER_RUNE_BOT = V( 1180, -1220, 0)
 
 function M.GetAllRuneSpots()
     local spots = {
@@ -135,7 +142,7 @@ function M.GetAllRuneSpots()
     local result = {}
     for i = 1, #spots do
         local sp = spots[i]
-        if sp.id ~= nil then
+        if sp.id ~= nil and GetRuneSpawnLocation then
             local loc = GetRuneSpawnLocation(sp.id)
             if loc and (loc.x ~= 0 or loc.y ~= 0) then
                 table.insert(result, {
@@ -154,30 +161,30 @@ end
 --------------------------------------------------------------------------------
 M.WARD_SPOTS = {
     -- River / Mid vision (Early & Mid Game)
-    { loc = Vector(-1560,  1560, 256), tag = "river",   side = "neutral", priority = 90 },
-    { loc = Vector( 1620, -1580, 256), tag = "river",   side = "neutral", priority = 90 },
-    { loc = Vector( -520,   620, 256), tag = "mid",     side = "neutral", priority = 85 },
-    { loc = Vector(  580,  -620, 256), tag = "mid",     side = "neutral", priority = 85 },
+    { loc = V(-1560,  1560, 256), tag = "river",   side = "neutral", priority = 90 },
+    { loc = V( 1620, -1580, 256), tag = "river",   side = "neutral", priority = 90 },
+    { loc = V( -520,   620, 256), tag = "mid",     side = "neutral", priority = 85 },
+    { loc = V(  580,  -620, 256), tag = "mid",     side = "neutral", priority = 85 },
 
     -- Roshan Control Wards
-    { loc = Vector(-2050,  2950, 256), tag = "roshan",  side = "neutral", priority = 95 },
-    { loc = Vector( 2250, -2950, 256), tag = "roshan",  side = "neutral", priority = 95 },
+    { loc = V(-2050,  2950, 256), tag = "roshan",  side = "neutral", priority = 95 },
+    { loc = V( 2250, -2950, 256), tag = "roshan",  side = "neutral", priority = 95 },
 
     -- Radiant Jungle Cliffs (Defensive for Radiant / Aggressive for Dire)
-    { loc = Vector(-4350, -1050, 256), tag = "jungle",  side = "radiant", priority = 88 },
-    { loc = Vector(-1050, -3450, 256), tag = "jungle",  side = "radiant", priority = 92 },
-    { loc = Vector( 2550, -4550, 256), tag = "jungle",  side = "radiant", priority = 80 },
-    { loc = Vector(-5150,  1950, 256), tag = "offlane", side = "radiant", priority = 82 },
+    { loc = V(-4350, -1050, 256), tag = "jungle",  side = "radiant", priority = 88 },
+    { loc = V(-1050, -3450, 256), tag = "jungle",  side = "radiant", priority = 92 },
+    { loc = V( 2550, -4550, 256), tag = "jungle",  side = "radiant", priority = 80 },
+    { loc = V(-5150,  1950, 256), tag = "offlane", side = "radiant", priority = 82 },
 
     -- Dire Jungle Cliffs (Defensive for Dire / Aggressive for Radiant)
-    { loc = Vector( 4350,  1050, 256), tag = "jungle",  side = "dire",    priority = 88 },
-    { loc = Vector( 1050,  3450, 256), tag = "jungle",  side = "dire",    priority = 92 },
-    { loc = Vector(-2550,  4550, 256), tag = "jungle",  side = "dire",    priority = 80 },
-    { loc = Vector( 5150, -1950, 256), tag = "offlane", side = "dire",    priority = 82 },
+    { loc = V( 4350,  1050, 256), tag = "jungle",  side = "dire",    priority = 88 },
+    { loc = V( 1050,  3450, 256), tag = "jungle",  side = "dire",    priority = 92 },
+    { loc = V(-2550,  4550, 256), tag = "jungle",  side = "dire",    priority = 80 },
+    { loc = V( 5150, -1950, 256), tag = "offlane", side = "dire",    priority = 82 },
 
     -- Highground Siege / Defense Vision
-    { loc = Vector(-3450, -3100, 256), tag = "base",    side = "radiant", priority = 78 },
-    { loc = Vector( 3450,  3100, 256), tag = "base",    side = "dire",    priority = 78 },
+    { loc = V(-3450, -3100, 256), tag = "base",    side = "radiant", priority = 78 },
+    { loc = V( 3450,  3100, 256), tag = "base",    side = "dire",    priority = 78 },
 }
 
 function M.GetBestWardSpots(team, isAhead)
@@ -301,7 +308,26 @@ function M.GetOffLane(team)
     return (team == TEAM_RADIANT) and LANE_TOP or LANE_BOT
 end
 
+function M.GetSafeLaneFront(team, lane, delta)
+    local validLane = lane
+    if not validLane or validLane == LANE_NONE or validLane == 0 then
+        validLane = LANE_MID
+    end
+    if GetLaneFrontLocation then
+        local loc = GetLaneFrontLocation(team, validLane, delta or 0)
+        if loc and (loc.x ~= nil and loc.y ~= nil) then
+            return loc
+        end
+    end
+    local tower = M.GetFrontTower(team, validLane)
+    if U.IsValidUnit(tower) then
+        return tower:GetLocation()
+    end
+    return V(0, 0, 128)
+end
+
 function M.GetLaneTowers(team, lane)
+    if not GetTower then return {} end
     if lane == LANE_TOP then
         return {
             GetTower(team, TOWER_TOP_1),
@@ -330,10 +356,11 @@ function M.GetFrontTower(team, lane)
             return towers[i], i
         end
     end
-    return GetAncient(team), 4
+    return (GetAncient and GetAncient(team) or nil), 4
 end
 
 function M.GetLaneBarracks(team, lane)
+    if not GetBarracks then return {} end
     if lane == LANE_TOP then
         return { GetBarracks(team, BARRACKS_TOP_MELEE), GetBarracks(team, BARRACKS_TOP_RANGED) }
     elseif lane == LANE_MID then
@@ -351,15 +378,17 @@ function M.GetClosestAlliedStructure(team, loc)
         TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3,
         TOWER_BASE_1, TOWER_BASE_2,
     }
-    local best = GetAncient(team)
+    local best = GetAncient and GetAncient(team) or nil
     local bestDist = U.IsValidUnit(best) and U.Dist2D(loc, best:GetLocation()) or 99999
-    for i = 1, #allTowers do
-        local t = GetTower(team, allTowers[i])
-        if U.IsValidUnit(t) then
-            local d = U.Dist2D(loc, t:GetLocation())
-            if d < bestDist then
-                bestDist = d
-                best = t
+    if GetTower then
+        for i = 1, #allTowers do
+            local t = GetTower(team, allTowers[i])
+            if U.IsValidUnit(t) then
+                local d = U.Dist2D(loc, t:GetLocation())
+                if d < bestDist then
+                    bestDist = d
+                    best = t
+                end
             end
         end
     end

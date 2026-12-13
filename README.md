@@ -40,17 +40,20 @@
 
 ## Installation in Dota 2 (Local Dev Script)
 
-1. Locate your Dota 2 installation folder (Steam Library → Right-click **Dota 2** → **Manage** → **Browse local files**):
+1. Locate your Dota 2 `vscripts` folder (Steam Library → Right-click **Dota 2** → **Manage** → **Browse local files**):
    - **Windows**: `C:\Program Files (x86)\Steam\steamapps\common\dota 2 beta\game\dota\scripts\vscripts\`
    - **Linux**: `~/.steam/steam/steamapps/common/dota 2 beta/game/dota/scripts/vscripts/`
    - **macOS**: `~/Library/Application Support/Steam/steamapps/common/dota 2 beta/game/dota/scripts/vscripts/`
-2. Copy the `bots/` folder from this repository into `.../scripts/vscripts/bots/` (backup or rename any existing `bots` folder first).
-3. Launch Dota 2 → **Custom Lobbies** → **Create** → **Edit Lobby**:
+2. **Delete or rename** any existing `bots` folder inside `scripts/vscripts/` first (do not merge with old Workshop/VUL-FT files).
+3. Copy the `bots/` folder from this repository into `scripts/vscripts/bots/` so that **`hero_selection.lua` sits directly at**:
+   - `.../game/dota/scripts/vscripts/bots/hero_selection.lua` *(NOT `bots/bots/hero_selection.lua`!)*
+4. Launch Dota 2 → **Play Dota → Custom Lobbies → Create → Edit**:
+   - **IMPORTANT**: Do **NOT** use the quick "Play vs Bots" menu — `Local Dev Script` only appears inside **Custom Lobbies** when **Server Location** is set to **`Local Host`**!
    - **Server Location**: `Local Host`
    - **Fill Empty Slots With Bots**: Checked
-   - **Radiant / Dire Bots**: Select **`Local Dev Script`**
-   - **Bot Difficulty**: `Unfair` (recommended so native bot reactivity is uncapped)
-4. Start the match! Bots will appear with `Immortal.*` and `Nemesis.*` names.
+   - **Radiant Bots / Dire Bots**: Select **`Local Dev Script`**
+   - **Bot Difficulty**: `Unfair` *(never `None`)*
+5. Start the match! Bots will appear with `Immortal.*` and `Nemesis.*` names and print `[ImmortalAI] Loaded 1.1.0-Immortal (Patch 7.42a)` to the Dota 2 console (`-console`).
 
 ---
 

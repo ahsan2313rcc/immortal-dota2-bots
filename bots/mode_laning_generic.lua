@@ -240,7 +240,10 @@ function Think()
 
     local team = bot:GetTeam()
     local role = R.GetBotRole(bot)
-    local lane = bot:GetAssignedLane() or R.GetRoleLane(team, role)
+    local lane = bot:GetAssignedLane()
+    if not lane or lane == LANE_NONE or lane == 0 then
+        lane = R.GetRoleLane(team, role)
+    end
     local bLoc = bot:GetLocation()
 
     -- 1. Sidestep incoming linear skillshots / AoE danger zones immediately!
@@ -269,9 +272,11 @@ function Think()
     if DotaTime() < 0 then
         local frontTower = M.GetFrontTower(team, lane)
         local targetLoc = U.IsValidUnit(frontTower)
-            and U.PointTowards(frontTower:GetLocation(), Vector(0, 0, 0), 350)
-            or GetLaneFrontLocation(team, lane, -300)
-        bot:Action_MoveToLocation(targetLoc)
+            and U.PointTowards(frontTower:GetLocation(), Vector(0, 0, 128), 350)
+            or M.GetSafeLaneFront(team, lane, -300)
+        if targetLoc then
+            bot:Action_MoveToLocation(targetLoc)
+        end
         return
     end
 
@@ -318,9 +323,9 @@ function Think()
     end
 
     -- 8. Optimal Lane Positioning (hover in safe attack/XP pocket behind allied creeps)
-    local laneFront = GetLaneFrontLocation(team, lane, 0)
+    local laneFront = M.GetSafeLaneFront(team, lane, 0)
     local fountain = M.GetTeamFountain(team)
-    local hoverDist = U.IsRanged(bot) and math.min(bot:GetAttackRange() - 40, 520) or 260
+    local hoverDist = U.IsRanged(bot) and math.min((bot:GetAttackRange() or 400) - 40, 520) or 260
     if actionType == "prep" and U.IsValidUnit(creepTarget) then
         local prepSpot = U.PointTowards(creepTarget:GetLocation(), fountain, hoverDist)
         if not U.IsUnderEnemyTower(bot, prepSpot) then

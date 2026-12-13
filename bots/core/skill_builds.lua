@@ -4,6 +4,7 @@
 -- prioritizing ultimates, value points, primary active skills, and talents.
 --------------------------------------------------------------------------------
 
+local C = require(GetScriptDirectory() .. "/core/constants")
 local U = require(GetScriptDirectory() .. "/core/utils")
 
 local SB = {}
@@ -20,7 +21,7 @@ local function isLearnableBasicOrUlt(ability)
         return false
     end
     local beh = ability:GetBehavior() or 0
-    if DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE and U.HasFlag(beh, DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE) then
+    if C.BEHAVIOR_NOT_LEARNABLE and U.HasFlag(beh, C.BEHAVIOR_NOT_LEARNABLE) then
         return false
     end
     return ability:CanAbilityBeUpgraded()

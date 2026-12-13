@@ -8,21 +8,17 @@ local C = require(GetScriptDirectory() .. "/core/constants")
 local U = {}
 
 --------------------------------------------------------------------------------
--- Bitwise Compatibility (LuaJIT `bit` with pure Lua 5.1 fallback)
+-- Bitwise Compatibility (Dota 2 Bot Sandbox Safe — NO pcall / require / _G!)
 --------------------------------------------------------------------------------
-local hasBit, bitLib = pcall(require, "bit")
-if not hasBit and _G.bit then
-    hasBit = true
-    bitLib = _G.bit
-end
-
 function U.BitAnd(a, b)
     if not a or not b then return 0 end
-    if hasBit and bitLib and bitLib.band then
-        return bitLib.band(a, b)
+    if bit and bit.band then
+        return bit.band(a, b)
     end
     local result, bitval = 0, 1
     local x, y = math.floor(a), math.floor(b)
+    if x < 0 then x = x + 4294967296 end
+    if y < 0 then y = y + 4294967296 end
     while x > 0 and y > 0 do
         if (x % 2 == 1) and (y % 2 == 1) then
             result = result + bitval
@@ -575,6 +571,7 @@ end
 -- Safe Avoidance & Projectile Dodging
 --------------------------------------------------------------------------------
 function U.IsLocationInDangerZone(loc)
+    if not loc or not GetAvoidanceZones then return false, nil end
     local zones = GetAvoidanceZones()
     if zones then
         for i = 1, #zones do
@@ -590,14 +587,14 @@ function U.IsLocationInDangerZone(loc)
 end
 
 function U.FindLinearProjectileThreat(bot)
-    if not U.IsValidUnit(bot) then return nil end
+    if not U.IsValidUnit(bot) or not GetLinearProjectiles then return nil end
     local projs = GetLinearProjectiles()
     if not projs then return nil end
     local bLoc = bot:GetLocation()
 
     for i = 1, #projs do
         local p = projs[i]
-        if p and p.location and p.velocity and p.playerid then
+        if p and p.location and p.velocity and p.playerid and p.playerid >= 0 then
             if GetTeamForPlayer(p.playerid) ~= bot:GetTeam() then
                 local vx, vy = p.velocity.x or 0, p.velocity.y or 0
                 local speed = math.sqrt(vx * vx + vy * vy)

@@ -24,7 +24,7 @@ local function getWardItem(bot)
 end
 
 local function isSpotAlreadyWarded(spotLoc)
-    local allyWards = GetUnitList and GetUnitList(UNIT_LIST_ALLIED_WARDS) or {}
+    local allyWards = (GetUnitList and UNIT_LIST_ALLIED_WARDS) and GetUnitList(UNIT_LIST_ALLIED_WARDS) or {}
     for i = 1, #allyWards do
         local w = allyWards[i]
         if U.IsValidUnit(w) and U.Dist2D(w:GetLocation(), spotLoc) < 1300 then
@@ -35,7 +35,7 @@ local function isSpotAlreadyWarded(spotLoc)
 end
 
 local function findVisibleEnemyWard(bot)
-    local enemyWards = GetUnitList and GetUnitList(UNIT_LIST_ENEMY_WARDS) or {}
+    local enemyWards = (GetUnitList and UNIT_LIST_ENEMY_WARDS) and GetUnitList(UNIT_LIST_ENEMY_WARDS) or {}
     local bLoc = bot:GetLocation()
     for i = 1, #enemyWards do
         local w = enemyWards[i]

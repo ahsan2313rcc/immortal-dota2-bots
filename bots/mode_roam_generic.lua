@@ -36,7 +36,10 @@ function GetDesire()
     end
 
     -- 2. Lotus Pool (3:00, 6:00, 9:00...): Sidelane supports/cores grab free Lotuses
-    local lane = bot:GetAssignedLane() or R.GetRoleLane(team, role)
+    local lane = bot:GetAssignedLane()
+    if not lane or lane == LANE_NONE or lane == 0 then
+        lane = R.GetRoleLane(team, role)
+    end
     if (lane == LANE_TOP or lane == LANE_BOT) and st.lotusCall[lane] then
         local lLoc = M.GetLaneLotusPool(lane)
         if lLoc and U.Dist2D(bLoc, lLoc) < 1800 then
