@@ -335,7 +335,7 @@ end
 -- All nearby allies focus the same optimal priority target!
 --------------------------------------------------------------------------------
 function TB.SelectBestTarget(bot, radius)
-    radius = radius or 1400
+    radius = math.min(radius or 1400, 1600)
     local enemies = bot:GetNearbyHeroes(radius, true, BOT_MODE_NONE) or {}
     if #enemies == 0 then return nil, 0 end
 
@@ -368,7 +368,8 @@ function TB.SelectBestTarget(bot, radius)
             for a = 1, #allies do
                 local ally = allies[a]
                 if ally ~= bot and U.IsValidUnit(ally) then
-                    if ally:GetTarget() == e or ally:GetAttackTarget() == e then
+                    local allyTarget = (ally.IsBot and ally:IsBot()) and ally:GetTarget() or nil
+                    if allyTarget == e or ally:GetAttackTarget() == e then
                         score = score + 38
                     end
                 end

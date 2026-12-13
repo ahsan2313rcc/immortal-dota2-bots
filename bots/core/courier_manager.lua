@@ -29,13 +29,24 @@ end
 
 local function isCourierInDanger(courier)
     if not U.IsValidUnit(courier) then return false end
-    local enemies = courier:GetNearbyHeroes(850, true, BOT_MODE_NONE) or {}
-    if #enemies > 0 then
-        return true
-    end
-    local towers = courier:GetNearbyTowers(900, true) or {}
-    if #towers > 0 then
-        return true
+    local cLoc = courier:GetLocation()
+    if GetUnitList then
+        local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}
+        for i = 1, #enemies do
+            local eh = enemies[i]
+            if U.IsValidEnemy(eh) and U.Dist2D(cLoc, eh:GetLocation()) < 850 then
+                return true
+            end
+        end
+        if UNIT_LIST_ENEMY_BUILDINGS then
+            local buildings = GetUnitList(UNIT_LIST_ENEMY_BUILDINGS) or {}
+            for i = 1, #buildings do
+                local b = buildings[i]
+                if U.IsValidUnit(b) and b:IsTower() and U.Dist2D(cLoc, b:GetLocation()) < 900 then
+                    return true
+                end
+            end
+        end
     end
     return false
 end

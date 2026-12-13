@@ -3,6 +3,17 @@
 -- Native Dota 2 Lua Bot Scripting API (Patch 7.41+)
 --------------------------------------------------------------------------------
 
+-- Cross-platform (macOS/Linux/Windows) VScript require() compatibility
+if GetScriptDirectory == nil then
+    GetScriptDirectory = function() return "bots" end
+end
+if package and package.path then
+    local sp = GetScriptDirectory()
+    if sp and not string.find(package.path, sp, 1, true) then
+        package.path = package.path .. ";" .. sp .. "/?.lua;" .. sp .. "/?/init.lua"
+    end
+end
+
 local C = {}
 
 -- Bot identity

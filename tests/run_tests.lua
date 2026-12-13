@@ -727,8 +727,8 @@ if okSandbox then
     _G.bit = savedBit2
 end
 
--- 9B: Verify hero_selection.lua loads & picks all 5 heroes even with Vector=nil, frozen negative GameTime,
--- IsPlayerInHeroSelectionControl=false, AND auto-retries when SelectHero rejects the first hero!
+-- 9B: Verify hero_selection.lua waits cleanly during Ban Phase (control=false), then picks all 5 heroes
+-- when Pick Phase opens (control=true) even with Vector=nil & frozen negative GameTime, AND auto-retries!
 local savedVector = _G.Vector
 local savedControl = _G.IsPlayerInHeroSelectionControl
 local savedSelectHero = _G.SelectHero
@@ -737,10 +737,17 @@ Mock.world.selectedHeroes = {}
 Mock.world.currentTeam = TEAM_RADIANT
 Mock.world.gameTime = -90
 _G.Vector = nil
-_G.IsPlayerInHeroSelectionControl = function() return false end
+
+local inPickPhase = false
+_G.IsPlayerInHeroSelectionControl = function() return inPickPhase end
 
 local rejectedFirst = {}
+local banPhaseSelects = 0
 _G.SelectHero = function(pid, heroName)
+    if not inPickPhase then
+        banPhaseSelects = banPhaseSelects + 1
+        return
+    end
     if pid == 0 and not rejectedFirst[pid] then
         rejectedFirst[pid] = heroName -- Simulate engine rejecting first hero pick
         return
@@ -753,8 +760,15 @@ local hsChunk = assert(loadfile(Mock.SCRIPT_DIR .. "/hero_selection.lua"))
 setfenv(hsChunk, hsEnv)
 hsChunk()
 
--- Run with completely FROZEN clock (-90) for 100 frames
-for tick = 1, 100 do
+-- Ban Phase: 40 ticks with control=false -> must NOT spam SelectHero or blacklist anything!
+for tick = 1, 40 do
+    hsEnv.Think()
+end
+assertEq(banPhaseSelects, 0, "hero_selection.lua waits cleanly during Ban Phase (control=false)")
+
+-- Pick Phase opens: run with completely FROZEN clock (-90) for 130 ticks -> all 5 pick + retry!
+inPickPhase = true
+for tick = 1, 130 do
     hsEnv.Think()
 end
 
@@ -763,7 +777,7 @@ for pid = 0, 4 do
     local hn = GetSelectedHeroName(pid)
     if hn and hn ~= "" then pickedCount = pickedCount + 1 end
 end
-assertEq(pickedCount, 5, "hero_selection.lua picks all 5 Radiant bots with Vector=nil, frozen clock=-90 & control=false")
+assertEq(pickedCount, 5, "hero_selection.lua picks all 5 Radiant bots once control=true (Vector=nil, frozen clock=-90)")
 assertTrue(GetSelectedHeroName(0) ~= rejectedFirst[0], "hero_selection.lua blacklists rejected hero and retries cleanly")
 
 local sandboxLanes = hsEnv.UpdateLaneAssignments()

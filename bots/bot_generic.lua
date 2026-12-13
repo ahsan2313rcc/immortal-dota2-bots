@@ -62,10 +62,16 @@ function MinionThink(hMinionUnit)
         end
     end
 
-    local towers = hMinionUnit:GetNearbyTowers(900, true) or {}
-    if #towers > 0 and U.IsValidUnit(towers[1]) then
-        hMinionUnit:Action_AttackUnit(towers[1], false)
-        return
+    if GetUnitList and UNIT_LIST_ENEMY_BUILDINGS then
+        local mLoc = hMinionUnit:GetLocation()
+        local buildings = GetUnitList(UNIT_LIST_ENEMY_BUILDINGS) or {}
+        for i = 1, #buildings do
+            local b = buildings[i]
+            if U.IsValidUnit(b) and b:IsTower() and U.Dist2D(mLoc, b:GetLocation()) < 900 then
+                hMinionUnit:Action_AttackUnit(b, false)
+                return
+            end
+        end
     end
 
     local creeps = hMinionUnit:GetNearbyCreeps(1100, true) or {}

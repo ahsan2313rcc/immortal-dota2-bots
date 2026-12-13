@@ -1225,8 +1225,15 @@ overrides["npc_dota_hero_juggernaut"] = function(bot, enemies, fight)
     if omni and omni:IsFullyCastable() and isInFight(bot) then
         local target = TB.SelectBestTarget(bot, 450)
         if U.IsValidEnemy(target) and not U.IsInvulnerableOrProtected(target) then
-            local nearCreeps = target:GetNearbyCreeps(450, false) or {}
-            if #nearCreeps <= 2 or U.GetHealthPct(bot) < 0.40 then
+            local allEnemyCreeps = bot:GetNearbyCreeps(1100, true) or {}
+            local nearCount = 0
+            local tLoc = target:GetLocation()
+            for ci = 1, #allEnemyCreeps do
+                if U.IsValidUnit(allEnemyCreeps[ci]) and U.Dist2D(tLoc, allEnemyCreeps[ci]:GetLocation()) <= 450 then
+                    nearCount = nearCount + 1
+                end
+            end
+            if nearCount <= 2 or U.GetHealthPct(bot) < 0.40 then
                 bot:Action_UseAbilityOnEntity(omni, target)
                 return true
             end
