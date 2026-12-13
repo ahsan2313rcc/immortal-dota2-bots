@@ -40,6 +40,8 @@ local heroUnitNames = require( GetScriptDirectory()..'/FretBots/HeroNames')
 local Customize = require(GetScriptDirectory()..'/FunLib/custom_loader')
 local okMatchupLib, HeroMatchups = pcall(require, GetScriptDirectory()..'/FunLib/aba_matchups')
 if not okMatchupLib then HeroMatchups = nil end
+local okDraftEngine, DraftEngine = pcall(require, GetScriptDirectory()..'/ImmortalAI/draft_engine')
+if not okDraftEngine then DraftEngine = nil end
 HeroPositionMap = HeroPositionMap.GetHeroPositions()
 
 if GAMEMODE_TURBO == nil then GAMEMODE_TURBO = 23 end
@@ -572,6 +574,21 @@ local function GetAllyHeroNames()
     return allies
 end
 
+local function GetAllyHeroEntries()
+    local allies = {}
+    local roleMap = Role and Role.RoleAssignment and Role.RoleAssignment[sTeamName] or nil
+    for idx, id in pairs(GetTeamPlayers(GetTeam())) do
+        local h = GetSelectedHeroName(id)
+        if h ~= nil and h ~= '' then
+            table.insert(allies, {
+                name = h,
+                pos  = roleMap and roleMap[idx] or idx,
+            })
+        end
+    end
+    return allies
+end
+
 --==============================================================================
 -- Draft core (AllPick)
 --==============================================================================
@@ -599,52 +616,50 @@ end
 local function ScoreCandidatesForTeam(team, rolePool, enemyNames, posIndex)
 	local list = {}
 	local weakPenalty = WeakPenaltyFactor(team)
-	local allyNames = GetAllyHeroNames()
+	local allyEntries = GetAllyHeroEntries()
 
 	for _, cand in ipairs(rolePool) do
 		if X.CanPickHero(team, cand) then
 			local score = 0
+			local usedDraftEngine = false
 
-			-- 1. Counter-pick score: negate enemy advantage, with sqrt dampening
-			-- sqrt prevents one extreme matchup from dominating
-			if matchups[cand] then
-				for _, e in ipairs(enemyNames) do
-					local adv = matchups[cand][e]
-					if adv ~= nil then
-						local counterScore = -1 * adv
-						-- Sqrt dampening: preserves sign, reduces magnitude
-						if counterScore >= 0 then
-							score = score + math.sqrt(counterScore)
-						else
-							score = score - math.sqrt(math.abs(counterScore))
-						end
-					end
+			if DraftEngine and DraftEngine.ScoreCandidate then
+				local okScore, s = pcall(DraftEngine.ScoreCandidate, {
+					cand            = cand,
+					posIndex        = posIndex,
+					allyEntries     = allyEntries,
+					enemyNames      = enemyNames,
+					matchups        = matchups,
+					HeroMatchups    = HeroMatchups,
+					HeroPositionMap = HeroPositionMap,
+					Role            = Role,
+					isWeak          = Utils.HasValue(WeakHeroes, cand),
+					weakPenalty     = weakPenalty,
+				})
+				if okScore and type(s) == "number" then
+					score = s
+					usedDraftEngine = true
 				end
 			end
 
-			-- 2. Synergy bonus: reward heroes that synergize with already-picked allies
-			if HeroMatchups and #allyNames > 0 then
-				for _, ally in ipairs(allyNames) do
-					if ally ~= cand then
-						if HeroMatchups.IsSynergy and HeroMatchups.IsSynergy(cand, ally) then
-							score = score + 1.5  -- bonus for synergy match
-						end
-						if HeroMatchups.IsCounter and HeroMatchups.IsCounter(ally, cand) then
-							score = score - 0.5  -- small penalty if ally is countered by us (bad pairing)
+			if not usedDraftEngine then
+				if matchups[cand] then
+					for _, e in ipairs(enemyNames) do
+						local adv = matchups[cand][e]
+						if adv ~= nil then
+							local counterScore = -1 * adv
+							if counterScore >= 0 then
+								score = score + math.sqrt(counterScore)
+							else
+								score = score - math.sqrt(math.abs(counterScore))
+							end
 						end
 					end
 				end
-			end
-
-			-- 3. Role weight multiplier: heroes that fit the position better score higher
-			if posIndex and HeroPositionMap[cand] then
-				local posWeight = HeroPositionMap[cand][posIndex] or 50
-				score = score * (posWeight / 100)
-			end
-
-			-- 4. Weak hero penalty
-			if Utils.HasValue(WeakHeroes, cand) then
-				score = score * weakPenalty
+				if posIndex and HeroPositionMap[cand] then
+					local posWeight = HeroPositionMap[cand][posIndex] or 50
+					score = score + (posWeight - 50) / 10.0
+				end
 			end
 
 			table.insert(list, { name = cand, score = score })
@@ -656,8 +671,9 @@ local function ScoreCandidatesForTeam(team, rolePool, enemyNames, posIndex)
 end
 
 local function SelectTopWithFuzz(scored)
-	-- Keep top 5 candidates, weighted random selection
-	-- 35% / 25% / 20% / 12% / 8% — favors counters but adds variety
+	if DraftEngine and DraftEngine.SelectBestWithFuzz then
+		return DraftEngine.SelectBestWithFuzz(scored, RandomInt)
+	end
 	while #scored > 5 do table.remove(scored) end
 	if #scored == 0 then return nil end
 
@@ -677,17 +693,18 @@ local function PickHeroForBotSlot(i, id)
 	local team = TeamOfPlayer(id)
 	local rolePool = tSelectPoolList[i]
 	local preselect = sSelectList[i]
+	local actualPos = (Role and Role.RoleAssignment and Role.RoleAssignment[sTeamName] and Role.RoleAssignment[sTeamName][i]) or i
 
 	-- Default to preselect for variety path; can be overridden below
 	local pick = preselect
 
-	-- Use matchup data most of the time unless user forced picks
-	if not X.IsInCustomizedPicks(preselect) and RandomInt(1, 5) >= 1 then
+	-- Always use ImmortalAI DraftEngine unless user forced custom picks
+	if not X.IsInCustomizedPicks(preselect) then
 		local enemyNames = GetEnemyHeroNames()
-		local scored = ScoreCandidatesForTeam(team, rolePool, enemyNames, i)
+		local scored = ScoreCandidatesForTeam(team, rolePool, enemyNames, actualPos)
 
 		local teamName = (team == TEAM_RADIANT and 'Radiant' or 'Dire')
-		print('==== top 5 heroes for team: '..teamName..' pos: '..i..' id: '..id..' ====')
+		print('==== top 5 heroes for team: '..teamName..' pos: '..actualPos..' slot: '..i..' id: '..id..' ====')
 		for k = 1, math.min(5, #scored) do
 			print(k, scored[k].score, scored[k].name)
 		end
@@ -904,8 +921,8 @@ function HandleLocaleSetting(locale)
 	print("Set to speak: ".. locale)
 end
 
--- Initialize a clean, staggered per-slot schedule once we’re allowed to pick.
--- Slots pick at: base + (slot-1)*step + jitter
+-- Initialize a clean, staggered Immortal pick schedule (Supports first -> Cores last)
+-- so Carry (Pos 1) and Mid (Pos 2) always counter-pick with maximum draft info!
 local function InitPickScheduleOnce()
 	if PickSchedule.initialized then return end
 
@@ -916,23 +933,29 @@ local function InitPickScheduleOnce()
 		return
 	end
 
-	-- Tweak these three to taste:
-	local base  = GameTime() + 3          -- when the *first* bot may pick
-	local step  = GetTeam() * 3           -- spacing between slots
-	local jitter_min, jitter_max = 1, 3   -- small variability per slot
-
 	local teamPlayers = GetTeamPlayers(GetTeam(), true)
+	-- Finalize any all-bot slot shuffle BEFORE computing role-ordered pick times
+	if not ShuffledPickOrder[sTeamName] and not Utils.IsHumanPlayerInTeam(GetTeam()) then
+		X.ShufflePickOrder(teamPlayers)
+		ShuffledPickOrder[sTeamName] = true
+	end
+
+	local teamOffset = (GetTeam() == TEAM_DIRE) and 1.2 or 0.0
+	local base = GameTime() + 1.5 + teamOffset
+	local step = 2.6
+	local jitter_min, jitter_max = 0.2, 0.8
+
+	local roleMap = Role and Role.RoleAssignment and Role.RoleAssignment[sTeamName] or nil
 	for slot = 1, #teamPlayers do
-		-- tiny jitter per-slot for a more organic feel
+		local actualPos = (roleMap and roleMap[slot]) or slot
+		local orderIdx = (DraftEngine and DraftEngine.GetPickOrderIndex)
+			and DraftEngine.GetPickOrderIndex(actualPos)
+			or (slot - 1)
 		local jitter = RandomFloat(jitter_min, jitter_max)
-		PickSchedule.NextPickAt[slot] = base + (slot - 1) * step + jitter
+		PickSchedule.NextPickAt[slot] = base + orderIdx * step + jitter
 	end
 
 	PickSchedule.initialized = true
-
-	-- Debug:
-	-- print("Pick schedule init @ "..string.format("%.2f", GameTime()))
-	-- for i=1,5 do print("slot "..i.." at "..string.format("%.2f", PickSchedule.NextPickAt[i])) end
 end
 
 --==============================================================================

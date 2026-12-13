@@ -245,6 +245,104 @@ assertTrue(not HC.Think(void), "Faceless Void refuses to trap allied Axe in Chro
 allyInside._loc = Vector(-400, 0, 128)
 assertTrue(HC.Think(void), "Faceless Void casts clean 2-man Chronosphere once allies are clear")
 
+--------------------------------------------------------------------------------
+-- 4. ImmortalAI Drafting Engine (Counters, Synergy, Lane Strength & Pick Order)
+--------------------------------------------------------------------------------
+section("4. ImmortalAI Drafting Engine (Synergy, Counters & Lane Strength)")
+
+local DE = require(GetScriptDirectory() .. "/ImmortalAI/draft_engine")
+local MatchupData = require(GetScriptDirectory() .. "/FretBots/matchups_data")
+local HeroMatchups = require(GetScriptDirectory() .. "/FunLib/aba_matchups")
+local Role = require(GetScriptDirectory() .. "/FunLib/aba_role")
+
+local function scoreCand(cand, pos, allies, enemies, isWeak)
+    local s, bd = DE.ScoreCandidate({
+        cand            = cand,
+        posIndex        = pos,
+        allyEntries     = allies or {},
+        enemyNames      = enemies or {},
+        matchups        = MatchupData,
+        HeroMatchups    = HeroMatchups,
+        HeroPositionMap = PosWeights,
+        Role            = Role,
+        isWeak          = isWeak or false,
+        weakPenalty     = 0.6,
+    })
+    return s, bd
+end
+
+-- 4A: Counter-picking (Anti-Heal, Anti-Illusion, Anti-Mobility, Anti-Bex)
+local aaVsRegen = scoreCand("npc_dota_hero_ancient_apparition", 5, {}, { "npc_dota_hero_huskar", "npc_dota_hero_necrophos" })
+local cmVsRegen = scoreCand("npc_dota_hero_crystal_maiden", 5, {}, { "npc_dota_hero_huskar", "npc_dota_hero_necrophos" })
+assertTrue(aaVsRegen > cmVsRegen + 3.0, "DraftEngine strongly favors AA over CM into Huskar + Necrophos")
+
+local esVsIllu = scoreCand("npc_dota_hero_earthshaker", 4, {}, { "npc_dota_hero_phantom_lancer", "npc_dota_hero_naga_siren" })
+local baneVsIllu = scoreCand("npc_dota_hero_bane", 4, {}, { "npc_dota_hero_phantom_lancer", "npc_dota_hero_naga_siren" })
+assertTrue(esVsIllu > baneVsIllu + 3.0, "DraftEngine strongly favors Earthshaker over Bane into PL + Naga")
+
+local lionVsMob = scoreCand("npc_dota_hero_lion", 4, {}, { "npc_dota_hero_storm_spirit", "npc_dota_hero_puck" })
+local venoVsMob = scoreCand("npc_dota_hero_venomancer", 4, {}, { "npc_dota_hero_storm_spirit", "npc_dota_hero_puck" })
+assertTrue(lionVsMob > venoVsMob + 2.5, "DraftEngine favors instant lockdown Lion over Veno into Storm + Puck")
+
+local _, abaVsBexBd = scoreCand("npc_dota_hero_abaddon", 5, {}, { "npc_dota_hero_bex" })
+assertTrue(abaVsBexBd.counter >= 2.5, "DraftEngine rewards Abaddon strong-dispel counter into Bex & Bogg")
+
+-- 4B: Team Synergy & Wombo-Combo Pairing
+local _, svenWithMag = scoreCand("npc_dota_hero_sven", 1, { { name = "npc_dota_hero_magnataur", pos = 3 } }, {})
+local _, svenAlone   = scoreCand("npc_dota_hero_sven", 1, {}, {})
+assertTrue(svenWithMag.synergy > svenAlone.synergy + 3.0, "DraftEngine rewards Magnus + Sven Empower/RP wombo-combo")
+
+local _, bexWithAxe = scoreCand("npc_dota_hero_bex", 4, { { name = "npc_dota_hero_axe", pos = 3 } }, {})
+local _, bexAlone   = scoreCand("npc_dota_hero_bex", 4, {}, {})
+assertTrue(bexWithAxe.synergy >= 3.0 and bexWithAxe.lane > bexAlone.lane + 2.0,
+    "DraftEngine rewards Bex & Bogg + Axe Eldritch Grasp & melee+ranged offlane chemistry")
+
+local _, skyWithVoid   = scoreCand("npc_dota_hero_skywrath_mage", 4, { { name = "npc_dota_hero_faceless_void", pos = 1 } }, {})
+local _, meleeWithVoid = scoreCand("npc_dota_hero_slardar", 3, { { name = "npc_dota_hero_faceless_void", pos = 1 } }, {})
+assertTrue(skyWithVoid.synergy > meleeWithVoid.synergy + 3.0, "DraftEngine favors ranged Chrono follow-up over melee core into Void")
+
+-- 4C: Lane Strength & Sidelane Partner Chemistry
+local warlockWithSpec, wBd = scoreCand("npc_dota_hero_warlock", 5, { { name = "npc_dota_hero_spectre", pos = 1 } }, {})
+local pudgeWithSpec,   pBd = scoreCand("npc_dota_hero_pudge",   5, { { name = "npc_dota_hero_spectre", pos = 1 } }, {})
+assertTrue(wBd.lane > pBd.lane + 5.0 and warlockWithSpec > pudgeWithSpec + 5.0,
+    "DraftEngine pairs greedy Spectre with ranged babysitter Warlock over double-melee greedy Pudge")
+
+local _, cmWithJugg = scoreCand("npc_dota_hero_crystal_maiden", 5, { { name = "npc_dota_hero_juggernaut", pos = 1 } }, {})
+assertTrue(cmWithJugg.lane >= 6.0, "DraftEngine scores Juggernaut + CM kill-lane very highly")
+
+local linaVsViper = scoreCand("npc_dota_hero_lina", 2, {}, { "npc_dota_hero_viper" })
+local invVsViper  = scoreCand("npc_dota_hero_invoker", 2, {}, { "npc_dota_hero_viper" })
+assertTrue(linaVsViper > invVsViper + 2.5, "DraftEngine prefers strong waveclear mid Lina over greedy Invoker into Viper")
+
+-- 4D: Macro Completeness & Additive Role-Fit Fix (No Negative-Multiply Inversion!)
+local stunNeedTeam = {
+    { name = "npc_dota_hero_drow_ranger", pos = 1 },
+    { name = "npc_dota_hero_viper", pos = 2 },
+    { name = "npc_dota_hero_dazzle", pos = 5 },
+}
+local _, axeComp = scoreCand("npc_dota_hero_axe", 3, stunNeedTeam, {})
+local _, bbComp  = scoreCand("npc_dota_hero_bristleback", 3, stunNeedTeam, {})
+assertTrue(axeComp.comp > bbComp.comp + 2.0, "DraftEngine boosts initiator+stun Axe over stun-less Bristleback when team has 0 stuns")
+
+-- Verify additive role fit never rewards off-role heroes when countered
+local realCarry = scoreCand("npc_dota_hero_juggernaut", 1, {}, { "npc_dota_hero_axe", "npc_dota_hero_ursa" })
+local offRole   = scoreCand("npc_dota_hero_crystal_maiden", 1, {}, { "npc_dota_hero_axe", "npc_dota_hero_ursa" })
+assertTrue(realCarry > offRole + 4.0, "Additive role-fit never rewards off-role Pos 1 CM over real Pos 1 carry when countered")
+
+-- 4E: Immortal Pick Order (Pos 5 -> Pos 4 -> Pos 3 -> Pos 1 -> Pos 2)
+assertTrue(DE.GetPickOrderIndex(5) < DE.GetPickOrderIndex(4)
+    and DE.GetPickOrderIndex(4) < DE.GetPickOrderIndex(3)
+    and DE.GetPickOrderIndex(3) < DE.GetPickOrderIndex(1)
+    and DE.GetPickOrderIndex(1) < DE.GetPickOrderIndex(2),
+    "Immortal pick order drafts Pos 5 -> Pos 4 -> Pos 3 -> Pos 1 -> Pos 2 (Carry & Mid counter-pick last)")
+
+-- Clear dominant pick locks #1 immediately
+local locked = DE.SelectBestWithFuzz({
+    { name = "npc_dota_hero_ancient_apparition", score = 14.2 },
+    { name = "npc_dota_hero_crystal_maiden", score = 9.0 },
+}, function() return 100 end)
+assertEq(locked, "npc_dota_hero_ancient_apparition", "SelectBestWithFuzz locks #1 immediately when ahead by >= 3.0 points")
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

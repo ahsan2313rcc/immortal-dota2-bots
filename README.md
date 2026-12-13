@@ -13,10 +13,16 @@
    - **Team Wombo-Combo Sync**: Major initiators (Magnus RP, Enigma Black Hole, Tide Ravage, Axe Call, Mars Arena, Void Chrono, Earthshaker Echo, Centaur Stomp, Sand King Burrow, Puck Coil, Bex Howling Mass) broadcast their initiation epicenter so follow-up allies immediately layer AoE ultimates.
    - **Anti-Grief Protection**: Allies never Eul's/banish enemies trapped inside friendly Black Hole, Chronosphere, RP, Duel, or Fiend's Grip; Faceless Void refuses to trap melee allies inside Chronosphere.
 
-3. **28+ Curated Multi-Step Hero Ability+Item Combos (`bots/ImmortalAI/hero_combos.lua`)**
+3. **Immortal Competitive Drafting Engine (`bots/ImmortalAI/draft_engine.lua`)**
+   - **Statistical + Curated Hard Counter-Picking**: Combines Dotabuff matchup data (weighted 1.35x–1.65x vs direct lane opponents), OpenHyperAI's previously-unused `HeroMatchups.IsCounter(cand, enemy)` lists, and tactical archetype counters (anti-illusion, anti-regen/heal, instant lockdown vs mobile spirits, long-range channel interrupts, and strong dispels vs Bex & Bogg).
+   - **Team Synergy & Wombo-Combo Drafting**: Bidirectional synergy scoring plus curated wombo-combo pairings directly aligned with `hero_combos.lua` (Magnus+Sven/Enigma, Void+Ranged Chrono follow-up, Bex+Dive Initiators for `Eldritch Grasp`, LC+Global/Burst, Save Supports+Hyper-Carries).
+   - **Lane Strength & Partner Chemistry**: Enforces Melee+Ranged sidelane balance, pairs greedy carries with strong babysitters (avoiding double-melee/double-greedy lanes), scores aggressive kill-lanes, adds sustain vs enemy poke, and protects Mid 1v1 matchups against lane dominators.
+   - **Macro Completeness & Immortal Pick Order**: Balances ≥ 3 stuns, frontline initiation, tower push, damage types, and picks **Pos 5 → Pos 4 → Pos 3 → Pos 1 → Pos 2** so Carry & Mid always counter-pick last.
+
+4. **28+ Curated Multi-Step Hero Ability+Item Combos (`bots/ImmortalAI/hero_combos.lua`)**
    - Hooked cleanly via `pcall` at the top of `AbilityUsageThink()` in `bots/ability_item_usage_generic.lua` — if a high-priority multi-step combo fires, it executes frame-tight `ActionQueue` combos; otherwise OpenHyperAI's complete 128-hero `BotLib` runs seamlessly.
 
-4. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
+5. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
    - All bots appear with **`.Immortal`** names (e.g., `Yatoro.Immortal`, `Collapse.Immortal`) so you immediately know ImmortalAI is active in your lobby.
 
 ---
