@@ -1,116 +1,207 @@
---------------------------------------------------------------------------------
--- ImmortalAI: High-Ground Vision & Dewarding Mode (`mode_ward_generic.lua`)
--- Places Observer Wards on optimal game-state cliffs (early river/mid, Roshan,
--- offensive jungle when ahead, defensive jungle when behind) and uses Sentries
--- to deward enemy vision.
---------------------------------------------------------------------------------
-
-local C  = require(GetScriptDirectory() .. "/core/constants")
-local U  = require(GetScriptDirectory() .. "/core/utils")
-local M  = require(GetScriptDirectory() .. "/core/map_data")
-local TB = require(GetScriptDirectory() .. "/core/team_brain")
-
-local activeWardSpot = {}
-local lastScan = {}
-
-local function getWardItem(bot)
-    local obs = U.FindActiveItem(bot, "item_ward_observer")
-    if obs then return obs, "obs" end
-    local disp = U.FindActiveItem(bot, "item_ward_dispenser")
-    if disp then return disp, "disp" end
-    local sen = U.FindActiveItem(bot, "item_ward_sentry")
-    if sen then return sen, "sen" end
-    return nil, nil
+if GetBot():IsInvulnerable() or not GetBot():IsHero() or not string.find(GetBot():GetUnitName(), "hero") or  GetBot():IsIllusion() then
+	return
 end
 
-local function isSpotAlreadyWarded(spotLoc)
-    local allyWards = (GetUnitList and UNIT_LIST_ALLIED_WARDS) and GetUnitList(UNIT_LIST_ALLIED_WARDS) or {}
-    for i = 1, #allyWards do
-        local w = allyWards[i]
-        if U.IsValidUnit(w) and U.Dist2D(w:GetLocation(), spotLoc) < 1300 then
-            return true
-        end
-    end
-    return false
-end
+local X = {}
 
-local function findVisibleEnemyWard(bot)
-    local enemyWards = (GetUnitList and UNIT_LIST_ENEMY_WARDS) and GetUnitList(UNIT_LIST_ENEMY_WARDS) or {}
-    local bLoc = bot:GetLocation()
-    for i = 1, #enemyWards do
-        local w = enemyWards[i]
-        if U.IsValidEnemy(w) and U.Dist2D(bLoc, w:GetLocation()) < 1400 then
-            return w
-        end
-    end
-    return nil
-end
+local bot = GetBot()
+local J = require(GetScriptDirectory()..'/FunLib/jmz_func')
+local W = require(GetScriptDirectory() ..'/FunLib/aba_ward_utility')
+local Customize = require(GetScriptDirectory()..'/Customize/general')
+Customize.ThinkLess = Customize.Enable and Customize.ThinkLess or 1
+
+local nObserverWardCastRange = 500
+local nSentryWardCastRange = 500
+
+local ObserverWard = nil
+local SentryWard = nil
+
+local hTargetSpot = nil
+local fLastWardPlantTime = -math.huge
 
 function GetDesire()
-    local bot = GetBot()
-    if not U.IsValidUnit(bot) then return C.DESIRE_NONE end
-    if U.GetHealthPct(bot) < 0.45 then return C.DESIRE_NONE end
-
-    -- Always deward an immediately visible enemy ward!
-    local enemyWard = findVisibleEnemyWard(bot)
-    if enemyWard then
-        activeWardSpot[bot:GetPlayerID()] = { kind = "deward", unit = enemyWard }
-        return C.DESIRE_MODERATE + 0.14
+	if J.GetPosition(bot) <= 3 then return false end
+	-- local cacheKey = 'GetWardDesire'..tostring(bot:GetPlayerID())
+	-- local cachedVar = J.Utils.GetCachedVars(cacheKey, 0.6 * (1 + Customize.ThinkLess))
+	-- if DotaTime() > 30 and cachedVar ~= nil then return cachedVar end
+	local res = GetDesireHelper()
+	-- J.Utils.SetCachedVars(cacheKey, res)
+	return RemapValClamped(J.GetHP(bot) * res, 0, 1, BOT_MODE_DESIRE_NONE, res)
+end
+function GetDesireHelper()
+    if not X.IsSuitableToWard() then
+        return BOT_MODE_DESIRE_NONE
     end
 
-    local wardItem, wardType = getWardItem(bot)
-    if not wardItem then
-        activeWardSpot[bot:GetPlayerID()] = nil
-        return C.DESIRE_NONE
+	-- 如果在打高地 就别撤退去干别的
+	if J.Utils.IsTeamPushingSecondTierOrHighGround(bot) then
+		return BOT_MODE_DESIRE_NONE
+	end
+	local enemiesAtAncient = J.Utils.CountEnemyHeroesNear(GetAncient(GetTeam()):GetLocation(), 3200)
+    if enemiesAtAncient >= 1 then
+        return BOT_MODE_DESIRE_NONE
     end
 
-    local pid = bot:GetPlayerID()
-    local now = GameTime()
-    if lastScan[pid] and (now - lastScan[pid]) < C.WARD_SCAN_INTERVAL and activeWardSpot[pid] then
-        return C.DESIRE_MODERATE + 0.06
-    end
-    lastScan[pid] = now
-
-    local team = bot:GetTeam()
-    local st = TB.GetState(team)
-    local bLoc = bot:GetLocation()
-    local spots = M.GetBestWardSpots(team, st.isAhead)
-
-    for i = 1, #spots do
-        local s = spots[i]
-        local dist = U.Dist2D(bLoc, s.loc)
-        if dist < 3400 and not isSpotAlreadyWarded(s.loc) and TB.GetLocationDanger(team, s.loc) < 1.8 then
-            activeWardSpot[pid] = { kind = "place", loc = s.loc, item = wardItem, wardType = wardType }
-            return U.Clamp(0.62 - (dist / 9000.0), C.DESIRE_LOW, C.DESIRE_HIGH - 0.05)
+    for i = 0, 5 do
+        local hItem = bot:GetItemInSlot(i)
+        if hItem then
+            local sItemName = hItem:GetName()
+            if sItemName == 'item_ward_observer' or sItemName == 'item_ward_dispenser' then
+                ObserverWard = hItem
+				break
+            end
         end
     end
 
-    activeWardSpot[pid] = nil
-    return C.DESIRE_NONE
+    -- Observer
+    if J.CanCastAbility(ObserverWard) then
+        local hAvailabeObserverWardSpots = W.GetAvailabeObserverWardSpots(bot)
+        hTargetSpot = W.GetClosestObserverWardSpot(bot, hAvailabeObserverWardSpots)
+		if hTargetSpot and (not X.IsEnemyCloserToWardLocation(hTargetSpot.location) or J.IsRealInvisible(bot)) then
+			if DotaTime() < 0 and DotaTime() > (J.IsModeTurbo() and -45 or -60) then
+				return BOT_MODE_DESIRE_ABSOLUTE
+			end
+
+			if DotaTime() > fLastWardPlantTime + 1.0 then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 3200 then
+					return BOT_MODE_DESIRE_VERYHIGH
+				end
+			end
+		end
+    end
+
+	for i = 0, 5 do
+        local hItem = bot:GetItemInSlot(i)
+        if hItem then
+            local sItemName = hItem:GetName()
+            if sItemName == 'item_ward_sentry' or sItemName == 'item_ward_dispenser' then
+                SentryWard = hItem
+				break
+            end
+        end
+    end
+
+    -- Sentry
+    if J.CanCastAbility(SentryWard) then
+        local hPossibleSentryWardSpots = W.GetPossibleSentryWardSpots(bot)
+        hTargetSpot = W.GetClosestSentryWardSpot(bot, hPossibleSentryWardSpots)
+		if hTargetSpot and (not X.IsEnemyCloserToWardLocation(hTargetSpot.location) or J.IsRealInvisible(bot)) then
+			if DotaTime() > fLastWardPlantTime + 1.0 then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 3200 then
+					return BOT_MODE_DESIRE_VERYHIGH
+				end
+			end
+		end
+    end
+
+	return BOT_MODE_DESIRE_NONE
 end
 
 function Think()
-    local bot = GetBot()
-    if not U.IsValidUnit(bot) or U.IsUnableToAct(bot) then return end
+	if J.CanNotUseAction(bot) then return end
+	if J.Utils.IsBotThinkingMeaningfulAction(bot, Customize.ThinkLess, "ward") then return end
+	if hTargetSpot then
+		if ObserverWard and J.CanCastAbility(ObserverWard) then
+			if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nObserverWardCastRange then
+				if ObserverWard:GetName() == 'item_ward_observer' then
+					bot:Action_UseAbilityOnLocation(ObserverWard, hTargetSpot.location)
+				else
+					if ObserverWard:GetToggleState() == false then
+						bot:Action_UseAbilityOnEntity(ObserverWard, bot)
+						return
+					else
+						bot:Action_UseAbilityOnLocation(ObserverWard, hTargetSpot.location)
+					end
+				end
 
-    local task = activeWardSpot[bot:GetPlayerID()]
-    if not task then return end
+				hTargetSpot.plant_time_obs = DotaTime()
+				return
+			else
+				bot:Action_MoveToLocation(hTargetSpot.location)
+				return
+			end
+		end
 
-    if task.kind == "deward" then
-        if U.IsValidEnemy(task.unit) then
-            bot:Action_AttackUnit(task.unit, false)
-        end
-        return
-    end
+		if SentryWard and J.CanCastAbility(SentryWard) then
+			if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nSentryWardCastRange then
+				local fLength = 0
+				if W.IsOtherWardClose(hTargetSpot.location, 'npc_dota_observer_wards', 300, true, false) then
+					fLength = 30
+				end
 
-    local wardItem = getWardItem(bot)
-    if not wardItem then return end
+				if SentryWard:GetName() == 'item_ward_sentry' then
+					bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location + RandomVector(fLength))
+				else
+					if SentryWard:GetToggleState() == true then
+						bot:Action_UseAbilityOnEntity(SentryWard, bot)
+						return
+					else
+						bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location + RandomVector(fLength))
+					end
+				end
 
-    local dist = U.Dist2D(bot:GetLocation(), task.loc)
-    if dist <= 480 then
-        bot:Action_UseAbilityOnLocation(wardItem, task.loc)
-        activeWardSpot[bot:GetPlayerID()] = nil
-    else
-        bot:Action_MoveToLocation(task.loc)
-    end
+				hTargetSpot.plant_time_sentry = DotaTime()
+				return
+			else
+				bot:Action_MoveToLocation(hTargetSpot.location)
+				return
+			end
+		end
+	end
+end
+
+function X.IsSuitableToWard()
+	local nEnemyHeroes = bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE)
+
+	local botActiveMode = bot:GetActiveMode()
+    local botActiveModeDesire = bot:GetActiveModeDesire()
+
+	if (J.IsRetreating(bot) and botActiveModeDesire > 0.75)
+	or (botActiveMode == BOT_MODE_RUNE and DotaTime() > 0)
+	or (botActiveMode == BOT_MODE_DEFEND_ALLY)
+	or (nEnemyHeroes ~= nil and #nEnemyHeroes >= 1 and X.IsIBecameTheTarget(nEnemyHeroes))
+    or J.IsDefending(bot)
+	or J.IsGoingOnSomeone(bot)
+	or bot:WasRecentlyDamagedByAnyHero(5.0)
+	then
+		return false
+	end
+
+	return true
+end
+
+function X.IsIBecameTheTarget(unitList)
+	for _, unit in pairs(unitList) do
+		if J.IsValid(unit)
+        and not J.IsSuspiciousIllusion(unit)
+		and unit:GetAttackTarget() == bot
+		then
+			return true
+		end
+	end
+
+	return false
+end
+
+function X.IsEnemyCloserToWardLocation(vLocation)
+	for _, id in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(id) then
+			local info = GetHeroLastSeenInfo(id)
+			if info ~= nil then
+				local dInfo = info[1]
+				if  dInfo ~= nil
+				and dInfo.time_since_seen < 3.0
+				and J.GetDistance(dInfo.location, vLocation) < GetUnitToLocationDistance(bot, vLocation)
+				then
+					local nAllyHeroes = J.GetAlliesNearLoc(vLocation, 1200)
+					local nEnemyHeroes = J.GetEnemiesNearLoc(vLocation, 1200)
+					if #nEnemyHeroes > #nAllyHeroes then
+						return true
+					end
+				end
+			end
+		end
+	end
+
+	return false
 end

@@ -1,3 +1,11 @@
-local D = require(GetScriptDirectory() .. "/core/mode_defend")
-function GetDesire() return D.GetDesire(LANE_MID) end
-function Think() D.Think(LANE_MID) end
+local Defend = require( GetScriptDirectory()..'/FunLib/aba_defend')
+
+local bot = GetBot()
+local botName = bot:GetUnitName()
+
+if bot:IsInvulnerable() or not bot:IsHero() or not string.find(botName, "hero") or bot:IsIllusion() then
+	return
+end
+
+function GetDesire() return Defend.GetDefendDesire(bot, LANE_MID) end
+function Think() Defend.DefendThink(bot, LANE_MID) end
