@@ -155,14 +155,15 @@ function ____exports.GetPushDesireHelper(bot, lane)
     if enemiesAtAncient >= 1 then
         return BotModeDesire.ExtraLow
     end
-    if #alliesHere <= 1 and gameState.aliveEnemyCount >= 3 then
+    local laneFront = GetLaneFrontLocation(gameState.team, lane, 0)
+    local alliesNearLane = getCachedAlliesNearLoc(laneFront, 3800)
+    if #alliesHere <= 1 and #alliesNearLane < 2 and gameState.aliveEnemyCount >= 3 and gameState.aliveAllyCount <= gameState.aliveEnemyCount then
         return BotModeDesire.None
     end
     if gameState.aliveAllyCount <= gameState.aliveEnemyCount - 2 then
         return BotModeDesire.None
     end
     local enemyFountain = gameState.team == Team.Radiant and DireFountainTpPoint or RadiantFountainTpPoint
-    local laneFront = GetLaneFrontLocation(gameState.team, lane, 0)
     if GetLocationToLocationDistance(laneFront, enemyFountain) < 5000 then
         if #alliesHere < 3 or gameState.aliveAllyCount < gameState.aliveEnemyCount then
             nMaxDesire = math.min(nMaxDesire, 0.08)
@@ -171,7 +172,7 @@ function ____exports.GetPushDesireHelper(bot, lane)
     if jmz.GetHP(bot) < 0.5 then
         nMaxDesire = math.min(nMaxDesire, 0.25)
     end
-    if gameState.aliveEnemyCount >= 5 and gameState.aliveAllyCount <= gameState.aliveEnemyCount then
+    if gameState.aliveEnemyCount >= 5 and gameState.aliveAllyCount <= gameState.aliveEnemyCount and #alliesNearLane < 3 then
         nMaxDesire = math.min(nMaxDesire, 0.41)
     end
     local closeEnemies = getCachedEnemiesNearLoc(
@@ -197,15 +198,9 @@ function ____exports.GetPushDesireHelper(bot, lane)
     if not bMyLane and jmz.IsCore(bot) and gameState.isLaningPhase or jmz.IsDoingRoshan(bot) and #jmz.GetAlliesNearLoc(locationState.roshanLocation, 2800) >= 3 or isMidOrEarlyGame and (#jmz.GetAlliesNearLoc(locationState.tormentorLocation, 1600) >= 3 or #jmz.GetAlliesNearLoc(locationState.tormentorWaitingLocation, 2500) >= 3) then
         return BOT_MODE_DESIRE_EXTRA_LOW
     end
-    do
-        local i = 1
-        while i <= #GetTeamPlayers(team) do
-            local member = GetTeamMember(i)
-            if member ~= nil and member:GetLevel() < 6 then
-                return BotModeDesire.None
-            end
-            i = i + 1
-        end
+    -- Don't freeze the whole team's push just because one Pos 5 support is level 5!
+    if gameState.averageLevel < 6 and bot:GetLevel() < 6 then
+        return BotModeDesire.None
     end
     local nH = jmz.Utils.NumHumanBotPlayersInTeam(GetOpposingTeam())
     if nH > 0 and currentTime <= StartToPushTime then

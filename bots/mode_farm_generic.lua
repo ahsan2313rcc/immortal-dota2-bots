@@ -373,19 +373,20 @@ function GetDesireHelper()
 		end
 	end
 
-	-- Gradual farm desire cap: ramps from 0.3 during laning to 0.6 by 20min (turbo: 14min)
-	-- Keeps jungle farming as a secondary priority — never dominant over teamfight/push/defend
-	local nFarmRampStart = J.IsModeTurbo() and 8 * 60 or 10 * 60
-	local nFarmRampEnd   = J.IsModeTurbo() and 14 * 60 or 20 * 60
-	local nFarmCap = RemapValClamped(DotaTime(), nFarmRampStart, nFarmRampEnd, 0.3, 0.6)
+	-- Core farm desire cap ramps from 0.48 (7min) to 0.72 (16min) so cores continuously farm through
+	-- neutral camps & conquered enemy jungle between waves/objectives while still yielding cleanly
+	-- to teamfights (0.84+), tower defense (0.86+), Roshan (0.84+), and coordinated tower pushes (0.78+)!
+	local nFarmRampStart = J.IsModeTurbo() and 5 * 60 or 7 * 60
+	local nFarmRampEnd   = J.IsModeTurbo() and 11 * 60 or 16 * 60
+	local nFarmCap = bCore
+		and RemapValClamped(DotaTime(), nFarmRampStart, nFarmRampEnd, 0.48, 0.72)
+		or  RemapValClamped(DotaTime(), nFarmRampStart, nFarmRampEnd, 0.30, 0.52)
 
 	if GetGameMode() ~= GAMEMODE_MO
 	and J.Site.IsTimeToFarm(bot)
 	and not J.IsDefending(bot)
 	and (bot:GetUnitName() ~= 'npc_dota_hero_lone_druid_bear' or (bot:HasScepter() and not J.IsValid(LoneDruid.hero)))
-	and (DotaTime() > 8 * 60 or bot:GetLevel() >= 8 or ( bot:GetAttackRange() < 220 and bot:GetLevel() >= 6 ))
-	and networthAdvantage < 6000
-	and not J.IsLateGame()
+	and (DotaTime() > 7 * 60 or bot:GetLevel() >= 7 or ( bot:GetAttackRange() < 220 and bot:GetLevel() >= 6 ))
 	then
 		if J.GetDistanceFromEnemyFountain(bot) > 4000
 		then
@@ -401,24 +402,20 @@ function GetDesireHelper()
 		if #hLaneCreepList > 0
 		then
 			bot.farmLocation = J.GetCenterOfUnits(hLaneCreepList)
-			return Min(RemapValClamped(J.GetHP(bot), 0.2, 0.7, 0.4, BOT_MODE_DESIRE_HIGH), nFarmCap)
+			return Min(RemapValClamped(J.GetHP(bot), 0.2, 0.7, 0.45, BOT_MODE_DESIRE_HIGH), nFarmCap)
 		else
-			-- Early game: prefer lane farming over jungle
-			-- Lane creeps give more gold/XP per minute than jungle camps,
-			-- especially before the bot has farming items.
-			local bEarlyGame = (J.IsModeTurbo() and DotaTime() < 18 * 60 or DotaTime() < 25 * 60)
+			-- Early/mid game: sweep a nearby safe lane wave (<2400u), otherwise farm jungle camps on the way!
+			local bEarlyGame = (J.IsModeTurbo() and DotaTime() < 16 * 60 or DotaTime() < 22 * 60)
 				and bot:GetNetWorth() < 15000
 			local nDeaths = GetHeroDeaths(bot:GetPlayerID())
 
 			if bEarlyGame and nDeaths < 5 then
-				-- Find the closest safe lane front to farm
 				local bestLane = nil
-				local bestDist = 99999
+				local bestDist = 2400 -- Don't waste 15s walking 5000u past live neutral camps!
 				for _, lane in pairs({LANE_TOP, LANE_MID, LANE_BOT}) do
 					local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 					local dist = GetUnitToLocationDistance(bot, laneFront)
 					local nEnemiesAtLane = J.GetEnemiesNearLoc(laneFront, 1400)
-					-- Only consider safe lanes (no enemies or we're stronger)
 					if #nEnemiesAtLane == 0 and dist < bestDist then
 						bestDist = dist
 						bestLane = lane
@@ -428,7 +425,7 @@ function GetDesireHelper()
 				if bestLane then
 					local laneFront = GetLaneFrontLocation(GetTeam(), bestLane, 0)
 					bot.farmLocation = laneFront
-					return Min(RemapValClamped(J.GetHP(bot), 0.2, 0.7, 0.35, BOT_MODE_DESIRE_HIGH), nFarmCap)
+					return Min(RemapValClamped(J.GetHP(bot), 0.2, 0.7, 0.42, BOT_MODE_DESIRE_HIGH), nFarmCap)
 				end
 			end
 
@@ -647,6 +644,20 @@ function Think()
 			targetFarmLoc = preferedCamp.cattr.location
 			cDist = GetUnitToLocationDistance(bot, targetFarmLoc)
 			nNeutrals = bot:GetNearbyCreeps(900, true)
+		end
+
+		if #nNeutrals >= 1 and cDist <= 750 and sec >= 52 and sec <= 58
+		and ImmortalFarm and ImmortalFarm.ShouldSelfStackCamp then
+			local okStk, pullLoc, stkPhase, stkTarget = pcall(ImmortalFarm.ShouldSelfStackCamp, bot, targetFarmLoc, nNeutrals)
+			if okStk and pullLoc then
+				if stkPhase == "aggro" and J.IsValid(stkTarget) and (not bot:WasRecentlyDamagedByCreep(1.5)) then
+					bot:Action_AttackUnit(stkTarget, true)
+					return
+				else
+					bot:Action_MoveToLocation(pullLoc)
+					return
+				end
+			end
 		end
 
 		if #nNeutrals >= 3 and cDist <= 600 and cDist > 240

@@ -272,6 +272,98 @@ function MS.EvaluateSiegePushWindow(team, posture, aliveAllies, aliveEnemies, en
 end
 
 --------------------------------------------------------------------------------
+-- Coordinated Map-Expansion Tower Push (Mid T1 -> Enemy Safelane T1 -> T2)
+-- Groups 3-5 teammates onto ONE outer enemy tower to unlock enemy jungle farm
+-- & control Roshan/river territory instead of splitting 1-1-1!
+--------------------------------------------------------------------------------
+function MS.EvaluateMapExpansionPush(team, posture, aliveAllies, aliveEnemies, enemiesAtBase)
+    local none = { active = false, lane = nil, tower = nil, tier = 0, reason = "no_expansion_window" }
+    local now = getNow()
+    if now < 480 or (enemiesAtBase or 0) >= 1 then return none end
+    if posture == "DEFEND_BASE" or posture == "BEHIND" then return none end
+    if (aliveAllies or 5) < 4 or (aliveAllies or 5) < (aliveEnemies or 5) then return none end
+
+    local enemyTeam = (team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+    local enemySafeLane = (team == TEAM_RADIANT) and LANE_TOP or LANE_BOT
+    local allies = U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)
+    local enemies = U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)
+
+    local lanes = {
+        { lane = LANE_MID, t1 = TOWER_MID_1, t2 = TOWER_MID_2 },
+        { lane = LANE_TOP, t1 = TOWER_TOP_1, t2 = TOWER_TOP_2 },
+        { lane = LANE_BOT, t1 = TOWER_BOT_1, t2 = TOWER_BOT_2 },
+    }
+
+    local best, bestScore = nil, -1e9
+    for i = 1, #lanes do
+        local info = lanes[i]
+        local t = GetTower and GetTower(enemyTeam, info.t1) or nil
+        local tier = 1
+        if not U.IsValidUnit(t) and now >= 810 then
+            t = GetTower and GetTower(enemyTeam, info.t2) or nil
+            tier = 2
+        end
+        if U.IsValidUnit(t) then
+            local tLoc = t:GetLocation()
+            local tHpPct = U.GetHealthPct(t)
+
+            local convergingAllies = 0
+            local towerPower = 0
+            for ai = 1, #allies do
+                local a = allies[ai]
+                if U.IsValidUnit(a) and U.IsRealHero(a) and a:GetTeam() == team and U.GetHealthPct(a) >= 0.55 then
+                    local d = U.Dist2D(a:GetLocation(), tLoc)
+                    if d <= 4800 then
+                        convergingAllies = convergingAllies + 1
+                        towerPower = towerPower + computeUnitTowerPower(a)
+                    end
+                end
+            end
+
+            local defenders = 0
+            for ei = 1, #enemies do
+                local e = enemies[ei]
+                if U.IsValidEnemy(e) and U.IsRealHero(e) and U.Dist2D(e:GetLocation(), tLoc) <= 2200 then
+                    defenders = defenders + 1
+                end
+            end
+
+            local hasManpower = (convergingAllies >= 3 and towerPower >= 2.4)
+                or (convergingAllies >= 2 and (aliveAllies > aliveEnemies or posture == "DOMINATING") and towerPower >= 2.0)
+            local favorableNumbers = (convergingAllies >= defenders) or (posture == "DOMINATING") or (aliveAllies > aliveEnemies)
+
+            if hasManpower and favorableNumbers then
+                local sc = towerPower * 18 + convergingAllies * 22 + (1.0 - tHpPct) * 55 - defenders * 18
+                if tier == 1 then
+                    sc = sc + 30 -- Outer T1s unlock map & economy first!
+                    if info.lane == LANE_MID then sc = sc + 35 end          -- Mid T1 opens whole river & Roshan!
+                    if info.lane == enemySafeLane then sc = sc + 28 end     -- Enemy Safelane T1 opens enemy main jungle!
+                else
+                    sc = sc + 16
+                    if info.lane == LANE_MID then sc = sc + 18 end
+                    if info.lane == enemySafeLane then sc = sc + 14 end
+                end
+                if sc > bestScore then
+                    bestScore = sc
+                    best = {
+                        active           = true,
+                        lane             = info.lane,
+                        tower            = t,
+                        towerLoc         = tLoc,
+                        tier             = tier,
+                        convergingAllies = convergingAllies,
+                        towerPower       = towerPower,
+                        reason           = (tier == 1) and "map_expansion_t1_push" or "map_expansion_t2_push",
+                    }
+                end
+            end
+        end
+    end
+
+    return best or none
+end
+
+--------------------------------------------------------------------------------
 -- Public API: Evaluate Live Team Macro Strategy State
 --------------------------------------------------------------------------------
 function MS.ResetForTest()
@@ -341,7 +433,8 @@ function MS.GetState(team, forceRefresh)
         end
     end
 
-    local siegePush = MS.EvaluateSiegePushWindow(team, posture, aliveAllies, aliveEnemies, enemiesAtBase)
+    local siegePush     = MS.EvaluateSiegePushWindow(team, posture, aliveAllies, aliveEnemies, enemiesAtBase)
+    local expansionPush = MS.EvaluateMapExpansionPush(team, posture, aliveAllies, aliveEnemies, enemiesAtBase)
 
     st = {
         updatedAt           = now,
@@ -360,7 +453,10 @@ function MS.GetState(team, forceRefresh)
         enemyUltsReady      = enemyUlts.ready,
         postFightCall       = postFightCall,
         siegePush           = siegePush,
-        rallyLane           = (siegePush and siegePush.active and siegePush.lane) or pickBestRallyLane(team),
+        expansionPush       = expansionPush,
+        rallyLane           = (siegePush and siegePush.active and siegePush.lane)
+            or (expansionPush and expansionPush.active and expansionPush.lane)
+            or pickBestRallyLane(team),
     }
     teamStates[team] = st
     return st
@@ -393,13 +489,29 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
     if st.siegePush and st.siegePush.active then
         if lane == st.siegePush.lane and U.GetHealthPct(bot) >= 0.50 then
             local distT = st.siegePush.towerLoc and U.Dist2D(bot:GetLocation(), st.siegePush.towerLoc) or 9999
-            if distT <= 3800 then
+            if distT <= 4200 then
                 local boost = st.siegePush.hasSiegeCreep and 0.82 or 0.78
                 return math.min(0.86, math.max(d + 0.16, boost))
             end
         elseif lane ~= st.siegePush.lane then
             -- Keep teammates grouped on the chosen siege lane instead of splitting 1-1-1!
-            d = math.max(0.0, d - 0.08)
+            d = math.max(0.0, d - 0.10)
+        end
+    end
+
+    -- Coordinated Map-Expansion Tower Push (Mid T1 -> Enemy Safelane T1 -> T2)
+    -- Groups teammates onto ONE outer tower to unlock enemy jungle territory for farming!
+    if st.expansionPush and st.expansionPush.active and (not timing.holdForTiming) then
+        if lane == st.expansionPush.lane and U.GetHealthPct(bot) >= 0.55 then
+            local distT = st.expansionPush.towerLoc and U.Dist2D(bot:GetLocation(), st.expansionPush.towerLoc) or 9999
+            if distT <= 5200 then
+                local boost = (st.expansionPush.tier == 1) and 0.79 or 0.76
+                if st.posture == "DOMINATING" or timing.teamSpikeActive then boost = boost + 0.04 end
+                return math.min(0.85, math.max(d + 0.18, boost))
+            end
+        elseif lane ~= st.expansionPush.lane then
+            -- Collapse teammates onto the single expansion objective instead of splitting!
+            d = math.max(0.0, d - 0.12)
         end
     end
 

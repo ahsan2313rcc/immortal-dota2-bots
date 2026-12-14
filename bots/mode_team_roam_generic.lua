@@ -13,7 +13,10 @@ local Roles = require(GetScriptDirectory()..'/FunLib/aba_role')
 local AttackSpecialUnit = dofile(GetScriptDirectory()..'/FunLib/aba_special_units')
 local okTFC, TFC = pcall(require, GetScriptDirectory()..'/ImmortalAI/teamfight_and_chase')
 if not okTFC then TFC = nil end
+local okLB, LaningBrain = pcall(require, GetScriptDirectory()..'/ImmortalAI/laning_brain')
+if not okLB then LaningBrain = nil end
 local immortalFightPlan = nil
+local immortalLanePlan = nil
 
 local X = {}
 local team = GetTeam()
@@ -160,6 +163,35 @@ function GetDesireHelper()
         return RemapValClamped(J.GetHP(bot), 0.3, 1, BOT_ACTION_DESIRE_VERYHIGH, BOT_ACTION_DESIRE_NONE)
     end
 
+    -- ImmortalAI Laning Pressure, Aggressive Denies & Lethal Kill-Commit vs Return-to-Farm
+    -- Preserves Valve's native C++ mode_laning_generic.lua for smooth lane movement/CS while
+    -- surgically firing denies, tower-aggro drops, wave-safe harass, and lethal kill completions!
+    immortalLanePlan = nil
+    if J.IsInLaningPhase() and LaningBrain and LaningBrain.EvaluateLaneAction
+        and (not J.IsRetreating(bot)) and (not J.IsDefending(bot)) and J.GetHP(bot) >= 0.36 then
+        local okLP, lPlan = pcall(LaningBrain.EvaluateLaneAction, bot, IsSupport)
+        if okLP and lPlan and lPlan.action then
+            if lPlan.action == "shed_tower_aggro" and J.IsValid(lPlan.target) then
+                immortalLanePlan = lPlan
+                return 0.92
+            elseif lPlan.action == "deny" and J.IsValid(lPlan.target) and J.CanBeAttacked(lPlan.target) then
+                immortalLanePlan = lPlan
+                return 0.86
+            elseif lPlan.action == "kill_commit" and J.IsValidHero(lPlan.target) then
+                local okCh, chDec = pcall(LaningBrain.ShouldChaseKillOrReturnToFarm, bot, lPlan.target)
+                if okCh and chDec and chDec.shouldChase then
+                    immortalLanePlan = lPlan
+                    targetUnit = lPlan.target
+                    SetStickyTarget(lPlan.target)
+                    return chDec.desire or 0.84
+                end
+            elseif lPlan.action == "harass" and J.IsValidHero(lPlan.target) and X.CanBeAttacked(lPlan.target) then
+                immortalLanePlan = lPlan
+                return 0.62
+            end
+        end
+    end
+
     -- ImmortalAI Decisive Out-of-Position Punish & Coordinated 5v5 Focus-Fire
     -- Runs before generic CarryFindTarget/SupportFindTarget so all teammates burst the SAME
     -- high-value target (channelers, BKB-down cores, backline saves) and skip Grave/BladeMail/Aeon!
@@ -169,11 +201,18 @@ function GetDesireHelper()
     if bAllowFocusOverride and J.GetHP(bot) >= 0.35 and #nearbyEnemies >= 1 and TFC and TFC.EvaluateTeamfight then
         local okF, plan = pcall(TFC.EvaluateTeamfight, bot)
         if okF and plan and plan.action == "focus_attack" and plan.target then
-            immortalFightPlan = plan
-            targetUnit = plan.target
-            SetStickyTarget(plan.target)
-            bot:SetTarget(plan.target)
-            return RemapValClamped(J.GetHP(bot), 0.15, 0.55, BOT_MODE_DESIRE_NONE, plan.desire or 0.84)
+            local allowChase = true
+            if J.IsInLaningPhase() and LaningBrain and LaningBrain.ShouldChaseKillOrReturnToFarm then
+                local okCh, chDec = pcall(LaningBrain.ShouldChaseKillOrReturnToFarm, bot, plan.target)
+                if okCh and chDec and not chDec.shouldChase then allowChase = false end
+            end
+            if allowChase then
+                immortalFightPlan = plan
+                targetUnit = plan.target
+                SetStickyTarget(plan.target)
+                bot:SetTarget(plan.target)
+                return RemapValClamped(J.GetHP(bot), 0.15, 0.55, BOT_MODE_DESIRE_NONE, plan.desire or 0.84)
+            end
         end
     end
 
@@ -191,17 +230,33 @@ function GetDesireHelper()
         if IsHeroCore then
             local botTarget, targetDesire = X.CarryFindTarget()
             if botTarget ~= nil then
-                targetUnit = botTarget
-                bot:SetTarget(botTarget)
-                return RemapValClamped(J.GetHP(bot), 0, 0.4, BOT_MODE_DESIRE_NONE, targetDesire)
+                if J.IsInLaningPhase() and LaningBrain and LaningBrain.ShouldChaseKillOrReturnToFarm then
+                    local okCh, chDec = pcall(LaningBrain.ShouldChaseKillOrReturnToFarm, bot, botTarget)
+                    if okCh and chDec and not chDec.shouldChase then
+                        botTarget = nil -- Return to farming lane creeps instead of futile chase!
+                    end
+                end
+                if botTarget ~= nil then
+                    targetUnit = botTarget
+                    bot:SetTarget(botTarget)
+                    return RemapValClamped(J.GetHP(bot), 0, 0.4, BOT_MODE_DESIRE_NONE, targetDesire)
+                end
             end
         end
         if IsSupport then
             local botTarget, targetDesire = X.SupportFindTarget()
             if botTarget ~= nil then
-                targetUnit = botTarget
-                bot:SetTarget(botTarget)
-                return RemapValClamped(J.GetHP(bot), 0, 0.4, BOT_MODE_DESIRE_NONE, targetDesire)
+                if J.IsInLaningPhase() and LaningBrain and LaningBrain.ShouldChaseKillOrReturnToFarm then
+                    local okCh, chDec = pcall(LaningBrain.ShouldChaseKillOrReturnToFarm, bot, botTarget)
+                    if okCh and chDec and not chDec.shouldChase then
+                        botTarget = nil
+                    end
+                end
+                if botTarget ~= nil then
+                    targetUnit = botTarget
+                    bot:SetTarget(botTarget)
+                    return RemapValClamped(J.GetHP(bot), 0, 0.4, BOT_MODE_DESIRE_NONE, targetDesire)
+                end
             end
         end
 
@@ -315,6 +370,7 @@ function OnEnd()
     towerCreepMode = false
     PickedItem = nil
     immortalFightPlan = nil
+    immortalLanePlan = nil
 end
 
 -- ==============================
@@ -330,6 +386,19 @@ function Think()
 	if J.IsValid(hTargetCreep) then
 		bot:Action_AttackUnit(hTargetCreep, true)
 		return
+	end
+
+	-- ImmortalAI Laning Pressure, Aggressive Denies, Tower Aggro Shed & Lethal Lane Kill Completion
+	if immortalLanePlan ~= nil and J.Utils.IsValidUnit(immortalLanePlan.target) and immortalLanePlan.target:IsAlive() then
+		local act = immortalLanePlan.action
+		if act == "shed_tower_aggro" or act == "deny" then
+			bot:Action_AttackUnit(immortalLanePlan.target, true)
+			return
+		elseif (act == "kill_commit" or act == "harass") and X.CanBeAttacked(immortalLanePlan.target) then
+			bot:SetTarget(immortalLanePlan.target)
+			bot:Action_AttackUnit(immortalLanePlan.target, true)
+			return
+		end
 	end
 
 	-- ImmortalAI Decisive Out-of-Position Punish, CanBeAttacked Guard & Orb-Walking / Kiting

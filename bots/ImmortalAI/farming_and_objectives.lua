@@ -138,8 +138,11 @@ function FO.SelectBestFarmCamp(bot, availableCamps)
     local prof = HMP.GetProfile(bot)
     local timing = HMP.UpdateAndGetTimingState(bot)
     local triLoc = (team == TEAM_RADIANT) and RADIANT_TRIANGLE_CENTER or DIRE_TRIANGLE_CENTER
+    local enemyTriLoc = (team == TEAM_RADIANT) and DIRE_TRIANGLE_CENTER or RADIANT_TRIANGLE_CENTER
     local roshLoc = FO.GetRoshanPitLocation()
     local fountain = U.GetTeamFountain(team)
+    local enemyFountain = U.GetTeamFountain((team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT)
+    local mapExpanded = (st.enemyTowers or 11) <= 8 and (st.posture == "DOMINATING" or st.posture == "EVEN")
 
     local bestCamp, bestScore = nil, -99999
 
@@ -150,11 +153,19 @@ function FO.SelectBestFarmCamp(bot, availableCamps)
             local dist = U.Dist2D(bLoc, cLoc)
             local isAncient = (camp.type == "ancient") or (camp.cattr.type == "ancient")
                 or (U.Dist2D(cLoc, triLoc) <= 1300 and (camp.cattr.speed or 0) >= 3)
+                or (U.Dist2D(cLoc, enemyTriLoc) <= 1300 and (camp.cattr.speed or 0) >= 3)
 
             -- Skip Ancients if too low level to clear efficiently
             local minAncientLvl = (prof.farmStyle == "ancient_flash") and 7 or 11
             if (not isAncient) or (lvl >= minAncientLvl) then
                 local score = 200 - dist * 0.045
+
+                -- Smooth camp-to-camp chaining bonus (sweep adjacent camps without zig-zagging!)
+                if dist <= 1150 then
+                    score = score + 28
+                elseif dist <= 1800 then
+                    score = score + 14
+                end
 
                 -- Hero-specific farming pattern bonuses!
                 if prof.farmStyle == "ancient_flash" then
@@ -166,7 +177,7 @@ function FO.SelectBestFarmCamp(bot, availableCamps)
                 elseif prof.farmStyle == "elusive_split" then
                     -- Elusive split-pushers gladly farm aggressive outer camps when enemies are visible elsewhere
                     if st.missingAliveEnemies <= 1 and U.Dist2D(cLoc, fountain) > 4800 then
-                        score = score + 30
+                        score = score + 32
                     end
                 end
 
@@ -174,6 +185,13 @@ function FO.SelectBestFarmCamp(bot, availableCamps)
                 local fow = FS.GetLocationFoWDanger(team, cLoc)
                 local dangerMult = (st.posture == "BEHIND" or timing.holdForTiming) and 2.4 or 1.4
                 score = score - fow.danger * dangerMult
+
+                -- Conquered Map Area Farming: once we knock down enemy outer towers, farm SAFE enemy-side
+                -- camps to starve the opponent and maximize total camps cleared per minute!
+                local isEnemySide = U.Dist2D(cLoc, enemyFountain) < U.Dist2D(cLoc, fountain)
+                if mapExpanded and isEnemySide and (not fow.isDangerZone) and (not timing.holdForTiming) then
+                    score = score + 34
+                end
 
                 -- Extra safety bonus for our own side of the map when behind or close to a timing item
                 if st.posture == "BEHIND" or timing.holdForTiming then
@@ -195,30 +213,172 @@ function FO.SelectBestFarmCamp(bot, availableCamps)
 end
 
 --------------------------------------------------------------------------------
--- 3. Self-Stacking Helper for Farming Cores (:53-:55 when camp can't die in time)
--- Returns: moveLoc|nil
+-- 3. Self-Stacking Helper for Farming Cores (:52-:58 when camp can't die in time)
+-- Returns: moveLoc|nil, phase ("aggro"|"pull"|nil), targetNeutral|nil
 --------------------------------------------------------------------------------
 function FO.ShouldSelfStackCamp(bot, campLoc, nearbyNeutrals)
-    if not U.IsValidUnit(bot) or not campLoc or not nearbyNeutrals or #nearbyNeutrals < 2 then
-        return nil
+    if not U.IsValidUnit(bot) or not campLoc or not nearbyNeutrals or #nearbyNeutrals < 1 then
+        return nil, nil, nil
     end
     local sec = math.floor(math.max(0, getNow())) % 60
-    if sec < 53 or sec > 56 then return nil end
+    if sec < 52 or sec > 58 then return nil, nil, nil end
 
-    -- Check total remaining HP of neutrals; if we can't finish them before :00, pull out to stack!
+    -- Check total remaining HP of neutrals; if we can't finish them before :00, aggro & pull out to stack!
     local totalHp = 0
+    local firstValid = nil
     for i = 1, #nearbyNeutrals do
         if U.IsValidUnit(nearbyNeutrals[i]) then
+            if not firstValid then firstValid = nearbyNeutrals[i] end
             totalHp = totalHp + (nearbyNeutrals[i]:GetHealth() or 0)
         end
     end
+    if not firstValid then return nil, nil, nil end
+
     local dps = ((bot.GetAttackDamage and bot:GetAttackDamage()) or 90)
         * ((bot.GetAttacksPerSecond and bot:GetAttacksPerSecond()) or 1.0)
-    if totalHp > dps * 3.5 then
+    local secsLeft = math.max(1, 60 - sec)
+    if totalHp > dps * math.min(3.5, secsLeft * 0.65) then
         local fountain = U.GetTeamFountain(bot:GetTeam())
-        return U.PointTowards(campLoc, fountain, 700)
+        local pullLoc = U.PointTowards(campLoc, fountain, 780)
+        if sec <= 53 then
+            return pullLoc, "aggro", firstValid
+        end
+        return pullLoc, "pull", firstValid
     end
-    return nil
+    return nil, nil, nil
+end
+
+--------------------------------------------------------------------------------
+-- 3b. Support / Passing-Hero Opportunistic Camp Stacking (:48-:58)
+-- Uses live OHA camp table (guaranteed valid 7.42 camp coordinates!) so Pos 4/5
+-- supports stack nearby Ancient/Large/Medium camps for their cores whenever safe!
+-- Returns: { active = bool, desire = number, phase = "approach"|"aggro"|"pull",
+--            campLoc = Vector, moveLoc = Vector, target = unit|nil, reason = string }
+--------------------------------------------------------------------------------
+function FO.EvaluateSupportStack(bot, pos, availableCamps)
+    local none = { active = false, desire = 0, reason = "no_stack_window" }
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return none end
+    if (pos or 5) < 4 then return none end -- Dedicated to Pos 4/5 supports (cores self-stack in mode_farm)
+
+    local now = getNow()
+    if now < 105 then return none end
+    local sec = math.floor(now) % 60
+    if sec < 48 or sec > 58 then return none end
+
+    local team = bot:GetTeam()
+    local bLoc = bot:GetLocation()
+    if U.GetHealthPct(bot) < 0.50 then return none end
+
+    local st = MS.GetState(team)
+    if st.posture == "DEFEND_BASE" or st.enemiesAtBase >= 1 then return none end
+
+    local nearEnemies = bot:GetNearbyHeroes(1150, true, BOT_MODE_NONE) or {}
+    if #nearEnemies >= 1 then return none end
+
+    local fountain = U.GetTeamFountain(team)
+    local triLoc = (team == TEAM_RADIANT) and RADIANT_TRIANGLE_CENTER or DIRE_TRIANGLE_CENTER
+    local bestCampLoc, bestScore = nil, -1e9
+
+    if availableCamps and #availableCamps > 0 then
+        for i = 1, #availableCamps do
+            local c = availableCamps[i]
+            if c and c.cattr and c.cattr.location then
+                local cLoc = c.cattr.location
+                local d = U.Dist2D(bLoc, cLoc)
+                if d <= 1500 then
+                    local fow = FS.GetLocationFoWDanger(team, cLoc)
+                    if not fow.isDangerZone then
+                        local sc = 120 - d * 0.06
+                        if c.type == "ancient" or c.cattr.type == "ancient" or U.Dist2D(cLoc, triLoc) <= 1300 then
+                            sc = sc + 45 -- Stacking Triangle Ancients is huge GPM for carry!
+                        elseif c.type == "large" or c.cattr.type == "large" then
+                            sc = sc + 25
+                        end
+                        if sc > bestScore then
+                            bestScore = sc
+                            bestCampLoc = cLoc
+                        end
+                    end
+                end
+            end
+        end
+    else
+        -- Safe fallback triangle camps when live camp table isn't passed (e.g. unit tests)
+        local dTri = U.Dist2D(bLoc, triLoc)
+        if dTri <= 1500 then
+            bestCampLoc = triLoc
+        end
+    end
+
+    if not bestCampLoc then return none end
+
+    local distCamp = U.Dist2D(bLoc, bestCampLoc)
+    local pullLoc = U.PointTowards(bestCampLoc, fountain, 780)
+    local neutrals = bot:GetNearbyNeutralCreeps(900) or {}
+
+    if sec >= 54 then
+        -- Pull phase (:54..:58): run straight out of spawn box so neutrals leash out at :00!
+        if #neutrals >= 1 or distCamp <= 900 then
+            return {
+                active  = true,
+                desire  = 0.76,
+                phase   = "pull",
+                campLoc = bestCampLoc,
+                moveLoc = pullLoc,
+                target  = neutrals[1],
+                reason  = "support_stack_pull_out",
+            }
+        end
+        return none
+    elseif sec >= 53 then
+        -- Aggro phase (:53): hit neutral once to aggro before running out!
+        if #neutrals >= 1 and U.IsValidUnit(neutrals[1]) then
+            return {
+                active  = true,
+                desire  = 0.76,
+                phase   = "aggro",
+                campLoc = bestCampLoc,
+                moveLoc = pullLoc,
+                target  = neutrals[1],
+                reason  = "support_stack_aggro_camp",
+            }
+        elseif distCamp > 380 then
+            return {
+                active  = true,
+                desire  = 0.75,
+                phase   = "approach",
+                campLoc = bestCampLoc,
+                moveLoc = bestCampLoc,
+                target  = nil,
+                reason  = "support_stack_approach",
+            }
+        end
+        return none
+    else
+        -- Approach phase (:48..:52): arrive right beside camp in time for :53 aggro!
+        if distCamp > 380 then
+            return {
+                active  = true,
+                desire  = 0.74,
+                phase   = "approach",
+                campLoc = bestCampLoc,
+                moveLoc = bestCampLoc,
+                target  = nil,
+                reason  = "support_stack_approach",
+            }
+        else
+            -- Already at camp waiting 1-2s for :53!
+            return {
+                active  = true,
+                desire  = 0.74,
+                phase   = "wait",
+                campLoc = bestCampLoc,
+                moveLoc = U.PointTowards(bestCampLoc, fountain, 360),
+                target  = nil,
+                reason  = "support_stack_wait_53",
+            }
+        end
+    end
 end
 
 --------------------------------------------------------------------------------

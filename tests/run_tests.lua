@@ -1930,6 +1930,160 @@ Mock.world.heightFn = nil
 Mock.world.passableFn = nil
 end
 
+--------------------------------------------------------------------------------
+-- 26. Map-Expansion Tower Pushes, Conquered-Map Farming, Stacking & Lane Chase-vs-Farm
+--------------------------------------------------------------------------------
+do
+section("26. Map-Expansion Tower Pushes, Conquered-Map Farming, Stacking & Lane Chase-vs-Farm")
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local FO = require(GetScriptDirectory() .. "/ImmortalAI/farming_and_objectives")
+local LB = require(GetScriptDirectory() .. "/ImmortalAI/laning_brain")
+local H  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+MS.ResetForTest(); LB.ResetForTest(); H.ResetCacheForTest()
+
+-- 1. Map-Expansion Tower Push: groups teammates onto Mid T1 first, then Enemy Safelane T1 (Dire Top for Radiant)!
+Mock.world.gameTime = 720; Mock.world.dotaTime = 720 -- 12:00
+local dMidT1 = Mock.NewUnit({ name = "dota_badguys_tower1_mid", team = TEAM_DIRE, isHero = false, isTower = true, isBuilding = true, hp = 1800, maxHp = 1800, loc = Vector(600, 500, 128) })
+local dTopT1 = Mock.NewUnit({ name = "dota_badguys_tower1_top", team = TEAM_DIRE, isHero = false, isTower = true, isBuilding = true, hp = 1800, maxHp = 1800, loc = Vector(-4600, 6000, 128) })
+local dBotT1 = Mock.NewUnit({ name = "dota_badguys_tower1_bot", team = TEAM_DIRE, isHero = false, isTower = true, isBuilding = true, hp = 1800, maxHp = 1800, loc = Vector(6200, -1800, 128) })
+Mock.world.towers = {
+    [TEAM_DIRE] = { [TOWER_MID_1] = dMidT1, [TOWER_TOP_1] = dTopT1, [TOWER_BOT_1] = dBotT1 },
+    [TEAM_RADIANT] = {},
+}
+local mA1 = Mock.NewUnit({ name = "npc_dota_hero_dragon_knight", team = TEAM_RADIANT, pid = 1, hp = 1300, maxHp = 1300, loc = Vector(-500, -400, 128) })
+local mA2 = Mock.NewUnit({ name = "npc_dota_hero_jakiro",        team = TEAM_RADIANT, pid = 4, hp = 950,  maxHp = 950,  loc = Vector(-900, -700, 128) })
+local mA3 = Mock.NewUnit({ name = "npc_dota_hero_sven",          team = TEAM_RADIANT, pid = 0, hp = 1400, maxHp = 1400, loc = Vector(-1500, 1200, 128) })
+local mA4 = Mock.NewUnit({ name = "npc_dota_hero_lion",          team = TEAM_RADIANT, pid = 3, hp = 850,  maxHp = 850,  loc = Vector(-1200, 800, 128) })
+Mock.world.currentBot = mA1
+Mock.world.heroes = { mA1, mA2, mA3, mA4 }
+Mock.world.creeps = {}
+local exp1 = MS.EvaluateMapExpansionPush(TEAM_RADIANT, "EVEN", 5, 5, 0)
+assertTrue(exp1.active and exp1.lane == LANE_MID and exp1.reason == "map_expansion_t1_push",
+    "MapExpansionPush rallies team onto Enemy Mid T1 first to unlock river & jungle")
+
+local expMidD = MS.AdjustPushDesire(mA1, LANE_MID, 0.30)
+local expBotD = MS.AdjustPushDesire(mA1, LANE_BOT, 0.30)
+assertTrue(expMidD >= 0.78 and expBotD < 0.25,
+    "AdjustPushDesire boosts chosen expansion lane (>=0.78) and trims other lanes so team pushes together")
+
+-- Once Mid T1 falls, Radiant prioritizes Dire Top T1 (enemy safelane) to open enemy main jungle!
+Mock.world.towers[TEAM_DIRE][TOWER_MID_1] = nil
+mA1._loc = Vector(-2000, 3200, 128); mA2._loc = Vector(-2200, 3400, 128); mA3._loc = Vector(-2500, 3600, 128)
+MS.ResetForTest(); H.ResetCacheForTest()
+local exp2 = MS.EvaluateMapExpansionPush(TEAM_RADIANT, "EVEN", 5, 5, 0)
+assertTrue(exp2.active and exp2.lane == LANE_TOP,
+    "MapExpansionPush shifts to Enemy Safelane T1 (Dire Top) after Mid T1 falls to unlock enemy jungle")
+
+-- 2. Conquered-Map Camp Routing: once enemy towers fall & enemies show elsewhere, farming core prefers safe conquered enemy-side camp!
+Mock.world.gameTime = 1100; Mock.world.dotaTime = 1100
+local radT1M = Mock.NewUnit({ name = "dota_goodguys_tower1_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true, hp = 1800, maxHp = 1800, loc = Vector(-1600, -1500, 256) })
+local radT2M = Mock.NewUnit({ name = "dota_goodguys_tower2_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true, hp = 2500, maxHp = 2500, loc = Vector(-3500, -2800, 256) })
+local radT1T = Mock.NewUnit({ name = "dota_goodguys_tower1_top", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true, hp = 1800, maxHp = 1800, loc = Vector(-6200,  1800, 256) })
+local radT1B = Mock.NewUnit({ name = "dota_goodguys_tower1_bot", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true, hp = 1800, maxHp = 1800, loc = Vector( 4900, -6100, 256) })
+Mock.world.towers = {
+    [TEAM_RADIANT] = { [TOWER_MID_1] = radT1M, [TOWER_MID_2] = radT2M, [TOWER_TOP_1] = radT1T, [TOWER_BOT_1] = radT1B },
+    [TEAM_DIRE]    = { [TOWER_BOT_1] = dBotT1 }, -- Dire lost outer towers -> Radiant expanded map!
+}
+local farmCore = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 13, hp = 1600, maxHp = 1600, loc = Vector(0, 0, 128) })
+-- Enemies showing far away at bot/base -> enemy-side camp at (1400, 1400) is completely safe!
+local farE1 = Mock.NewUnit({ name = "npc_dota_hero_axe",  team = TEAM_DIRE, pid = 5, loc = Vector(6000, -5500, 128), canBeSeen = true })
+local farE2 = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 6, loc = Vector(5800, -5200, 128), canBeSeen = true })
+local farE3 = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 7, loc = Vector(6100, -5400, 128), canBeSeen = true })
+Mock.world.currentBot = farmCore
+Mock.world.heroes = { farmCore, farE1, farE2, farE3 }
+MS.ResetForTest(); H.ResetCacheForTest()
+local ownCamp   = { type = "large", cattr = { location = Vector(-1400, -1400, 128), speed = 2 } }
+local enemyCamp = { type = "large", cattr = { location = Vector( 1400,  1400, 128), speed = 2 } }
+local pickedCamp = FO.SelectBestFarmCamp(farmCore, { ownCamp, enemyCamp })
+assertTrue(pickedCamp == enemyCamp,
+    "SelectBestFarmCamp farms safe conquered enemy-side camp to expand map economy & starve enemies")
+
+-- 3. Core Self-Stacking (:53 aggro -> :55 pull) & Support Camp Stacking (:50 approach -> :53 aggro -> :55 pull)
+Mock.world.gameTime = 653; Mock.world.dotaTime = 653 -- 10:53
+local bigNeutral = Mock.NewUnit({ name = "npc_dota_neutral_centaur_khan", team = TEAM_NEUTRAL, isHero = false, hp = 1400, maxHp = 1400, loc = Vector(-3750, -850, 256) })
+local pullLoc53, phase53, targ53 = FO.ShouldSelfStackCamp(farmCore, Vector(-3750, -850, 256), { bigNeutral })
+assertTrue(pullLoc53 ~= nil and phase53 == "aggro" and targ53 == bigNeutral,
+    "ShouldSelfStackCamp triggers aggro hit at :53 when camp cannot die before :00")
+
+Mock.world.gameTime = 655; Mock.world.dotaTime = 655 -- 10:55
+local pullLoc55, phase55 = FO.ShouldSelfStackCamp(farmCore, Vector(-3750, -850, 256), { bigNeutral })
+assertTrue(pullLoc55 ~= nil and phase55 == "pull",
+    "ShouldSelfStackCamp pulls neutrals out of spawn box at :55")
+
+local stackSupp = Mock.NewUnit({ name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, pid = 4, hp = 800, maxHp = 800, loc = Vector(-3200, -500, 256) })
+Mock.world.currentBot = stackSupp
+Mock.world.heroes = { stackSupp, farmCore }
+Mock.world.neutrals = { bigNeutral }
+local campsTable = { { type = "ancient", cattr = { location = Vector(-3750, -850, 256), type = "ancient" } } }
+
+Mock.world.gameTime = 650; Mock.world.dotaTime = 650 -- 10:50
+local st50 = FO.EvaluateSupportStack(stackSupp, 5, campsTable)
+assertTrue(st50.active and st50.phase == "approach", "EvaluateSupportStack approaches camp at :50")
+
+Mock.world.gameTime = 653; Mock.world.dotaTime = 653 -- 10:53
+stackSupp._loc = Vector(-3600, -800, 256)
+local st53 = FO.EvaluateSupportStack(stackSupp, 5, campsTable)
+assertTrue(st53.active and st53.phase == "aggro" and st53.target == bigNeutral,
+    "EvaluateSupportStack attacks neutral at :53 to aggro camp")
+
+Mock.world.gameTime = 655; Mock.world.dotaTime = 655 -- 10:55
+local st55 = FO.EvaluateSupportStack(stackSupp, 5, campsTable)
+assertTrue(st55.active and st55.phase == "pull" and st55.moveLoc ~= nil,
+    "EvaluateSupportStack runs out of spawn box at :55 to stack for core")
+
+local stCarryNo = FO.EvaluateSupportStack(farmCore, 1, campsTable)
+assertTrue(not stCarryNo.active, "EvaluateSupportStack stays dedicated to Pos 4/5 supports (cores self-stack in mode_farm)")
+
+-- 4. In-Lane Chase for Kill Completion vs Return to Farming Calculator!
+Mock.world.gameTime = 240; Mock.world.dotaTime = 240 -- 4:00 laning
+local spinAb = Mock.NewAbility({ name = "juggernaut_blade_fury", level = 3, damage = 320, castRange = 250, cooldownReady = true })
+local laneCore = Mock.NewUnit({
+    name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0, level = 5,
+    hp = 850, maxHp = 900, ms = 325, attackDmg = 72, attackRange = 150,
+    loc = Vector(2000, -4000, 128), abilities = { spinAb },
+})
+local dyingCreep1 = Mock.NewUnit({ name = "npc_dota_creep_badguys_ranged", team = TEAM_DIRE, isHero = false, hp = 90, maxHp = 300, loc = Vector(2150, -4000, 128) })
+local dyingCreep2 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee",  team = TEAM_DIRE, isHero = false, hp = 110, maxHp = 550, loc = Vector(2100, -4050, 128) })
+
+-- 4a. Low-HP catchable lane enemy -> COMMIT to complete the kill!
+local lowEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_DIRE, pid = 5, level = 4,
+    hp = 160, maxHp = 650, ms = 285, loc = Vector(2200, -4000, 128), canBeSeen = true,
+})
+Mock.world.currentBot = laneCore
+Mock.world.heroes = { laneCore, lowEnemy }
+Mock.world.creeps = { dyingCreep1, dyingCreep2 }
+Mock.world.towers = {}
+local chaseYes = LB.ShouldChaseKillOrReturnToFarm(laneCore, lowEnemy)
+assertTrue(chaseYes.shouldChase and chaseYes.reason == "complete_lethal_lane_kill",
+    "ShouldChaseKillOrReturnToFarm commits decisively when lane kill is completable")
+
+-- 4b. Faster escaping enemy while dying creeps wait -> ABORT chase and return to lane farming!
+local fastEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_windrunner", team = TEAM_DIRE, pid = 6, level = 5,
+    hp = 520, maxHp = 750, ms = 390, loc = Vector(2550, -4000, 128), canBeSeen = true,
+})
+Mock.world.heroes = { laneCore, fastEnemy }
+local chaseNo = LB.ShouldChaseKillOrReturnToFarm(laneCore, fastEnemy)
+assertTrue((not chaseNo.shouldChase) and chaseNo.reason == "cannot_catch_return_to_farm",
+    "ShouldChaseKillOrReturnToFarm aborts futile chase and returns to farm dying lane creeps")
+
+-- 4c. Enemy retreats under enemy tower with non-overwhelming kill ratio -> ABORT dive and return to lane farm!
+local safeTower = Mock.NewUnit({
+    name = "dota_badguys_tower1_bot", team = TEAM_DIRE, isHero = false, isTower = true, isBuilding = true,
+    hp = 1800, maxHp = 1800, loc = Vector(2650, -4000, 128),
+})
+local towerEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_DIRE, pid = 7, level = 5,
+    hp = 450, maxHp = 900, ms = 315, loc = Vector(2300, -4000, 128), canBeSeen = true,
+})
+Mock.world.heroes = { laneCore, towerEnemy }
+Mock.world.towers = { [TEAM_DIRE] = { [TOWER_BOT_1] = safeTower } }
+local chaseTowerNo = LB.ShouldChaseKillOrReturnToFarm(laneCore, towerEnemy)
+assertTrue((not chaseTowerNo.shouldChase) and chaseTowerNo.reason == "enemy_under_tower_return_farm",
+    "ShouldChaseKillOrReturnToFarm refuses bad early tower dive and returns to lane farming")
+end
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

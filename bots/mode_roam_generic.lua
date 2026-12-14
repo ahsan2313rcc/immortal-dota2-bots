@@ -195,6 +195,15 @@ function GetDesireHelper()
 		end
 	end
 
+	-- Support Opportunistic Camp Stacking (:48-:58) for Carry GPM/XPM acceleration!
+	if ImmortalObj and ImmortalObj.EvaluateSupportStack and #nInRangeEnemy == 0 then
+		local okSt, stDir = pcall(ImmortalObj.EvaluateSupportStack, bot, J.GetPosition(bot), J.Role and J.Role['availableCampTable'])
+		if okSt and stDir and stDir.active and stDir.desire > 0 then
+			immortalObjDir = stDir
+			return Clamp(stDir.desire, 0, 0.76)
+		end
+	end
+
 	return BOT_MODE_DESIRE_NONE
 end
 
@@ -224,6 +233,16 @@ function Think()
 	if immortalSmokeDir and ImmortalSmoke and ImmortalSmoke.ExecuteSmokeDirective then
 		local okES, didSmoke = pcall(ImmortalSmoke.ExecuteSmokeDirective, bot, immortalSmokeDir)
 		if okES and didSmoke then return end
+	end
+
+	if immortalObjDir and immortalObjDir.active then
+		if immortalObjDir.phase == "aggro" and J.IsValid(immortalObjDir.target) then
+			bot:Action_AttackUnit(immortalObjDir.target, true)
+			return
+		elseif immortalObjDir.moveLoc then
+			bot:Action_MoveToLocation(immortalObjDir.moveLoc)
+			return
+		end
 	end
 
 	if J.Utils.IsBotThinkingMeaningfulAction(bot, Customize.ThinkLess, "roam") then return end

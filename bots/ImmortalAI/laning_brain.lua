@@ -341,48 +341,157 @@ function LB.EvaluateLaneAction(bot, isSupport)
     end
 
     -- 7. PRIORITY 7: Wave-Safe Harass & Cooldown-Window Punishing!
-    -- Only harass when NO CS is about to die, <= 2 enemy creeps will aggro us,
+    -- Only harass when NO CS is about to die, <= maxAggroCreeps will aggro us (or ranged out of 500u creep aggro),
     -- we're NOT under enemy tower, and our HP is healthy!
     -- Punishes enemies aggressively when their key stun/nuke/escape is on cooldown (enemy_intel)!
-    if (not soonCreepExists or isSupport) and myHpPct >= 0.48 and #nearEnemies >= 1 then
-        local enemyCreepsAroundMe = countCreepsNear(enemyCreeps, bLoc, 520)
+    if (not soonCreepExists or isSupport) and myHpPct >= 0.45 and #nearEnemies >= 1 then
+        local enemyCreepsAroundMe = countCreepsNear(enemyCreeps, bLoc, 500)
         local maxAggroCreeps = (atkRange >= 420) and 2 or 1
-        if enemyCreepsAroundMe <= maxAggroCreeps then
-            local bestPoke, bestPokeScore, bestPokeReason = nil, -9999, "wave_safe_harass_trade"
-            for i = 1, #nearEnemies do
-                local e = nearEnemies[i]
-                if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsInvulnerableOrProtected(e) then
-                    local dist = U.Dist2D(bLoc, e:GetLocation())
-                    local eProf = EI.GetEnemyProfile(e, team)
-                    local cdPunish = eProf.known and (eProf.keySpellsDownCount >= 1) and (not eProf.hasDisableReady)
-                    local maxRange = cdPunish and (atkRange + 220) or (atkRange + 140)
-                    if dist <= maxRange then
-                        local underT = isUnderEnemyTower(bot, bLoc)
-                        -- Respect ready enemy disable if we're below 58% HP
-                        local riskyDisable = eProf.known and eProf.hasDisableReady and myHpPct < 0.58 and #nearAllies <= 1
-                        if (not underT) and (not riskyDisable) then
-                            local sc = 100 - U.GetHealthPct(e) * 60 - dist * 0.05
-                            if cdPunish then sc = sc + 38 end
-                            if sc > bestPokeScore then
-                                bestPokeScore = sc
-                                bestPoke = e
-                                bestPokeReason = cdPunish and "punish_enemy_cooldown_window" or "wave_safe_harass_trade"
-                            end
+        local bestPoke, bestPokeScore, bestPokeReason = nil, -9999, "wave_safe_harass_trade"
+        for i = 1, #nearEnemies do
+            local e = nearEnemies[i]
+            if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsInvulnerableOrProtected(e) then
+                local dist = U.Dist2D(bLoc, e:GetLocation())
+                local eProf = EI.GetEnemyProfile(e, team)
+                local cdPunish = eProf.known and (eProf.keySpellsDownCount >= 1) and (not eProf.hasDisableReady)
+                local maxRange = cdPunish and (atkRange + 240) or (atkRange + 160)
+                -- Safe to poke if <= maxAggroCreeps near us, OR we are a ranged hero harassing from outside 500u creep aggro!
+                local aggroSafe = (enemyCreepsAroundMe <= maxAggroCreeps) or (atkRange >= 480 and enemyCreepsAroundMe == 0)
+                if aggroSafe and dist <= maxRange then
+                    local underT = isUnderEnemyTower(bot, bLoc) or isUnderEnemyTower(bot, e:GetLocation())
+                    local riskyDisable = eProf.known and eProf.hasDisableReady and myHpPct < 0.56 and #nearAllies <= 1
+                    if (not underT) and (not riskyDisable) then
+                        local sc = 100 - U.GetHealthPct(e) * 60 - dist * 0.05
+                        if cdPunish then sc = sc + 38 end
+                        if isSupport then sc = sc + 15 end
+                        if sc > bestPokeScore then
+                            bestPokeScore = sc
+                            bestPoke = e
+                            bestPokeReason = cdPunish and "punish_enemy_cooldown_window" or "wave_safe_harass_trade"
                         end
                     end
                 end
             end
-            if bestPoke then
-                return {
-                    action = "harass",
-                    target = bestPoke,
-                    reason = bestPokeReason,
-                }
-            end
+        end
+        if bestPoke then
+            return {
+                action = "harass",
+                target = bestPoke,
+                reason = bestPokeReason,
+            }
         end
     end
 
     return none
+end
+
+--------------------------------------------------------------------------------
+-- Public API: Chase for Kill Completion vs Return to Lane Farming Calculator
+-- Prevents bots from chasing an escaping/unkillable enemy for 8 seconds and
+-- throwing away 2-3 lane creeps (gold & XP) for nothing, while committing
+-- decisively whenever the kill IS actually completable!
+--------------------------------------------------------------------------------
+function LB.ShouldChaseKillOrReturnToFarm(bot, enemy)
+    local no = { shouldChase = false, desire = 0.0, reason = "invalid_target", killRatio = 0, missedCreeps = 0 }
+    if not U.IsValidUnit(bot) or not U.IsValidEnemy(enemy) or not U.IsRealHero(enemy) then
+        return no
+    end
+    if U.IsInvulnerableOrProtected(enemy) then
+        return { shouldChase = false, desire = 0.0, reason = "enemy_protected", killRatio = 0, missedCreeps = 0 }
+    end
+
+    local myHpPct = U.GetHealthPct(bot)
+    if myHpPct < 0.34 then
+        return { shouldChase = false, desire = 0.0, reason = "low_hp_return_safe", killRatio = 0, missedCreeps = 0 }
+    end
+
+    local bLoc = bot:GetLocation()
+    local eLoc = enemy:GetLocation()
+    local dist = U.Dist2D(bLoc, eLoc)
+    local atkRange = (bot.GetAttackRange and bot:GetAttackRange()) or 150
+    local atkDmg   = (bot.GetAttackDamage and bot:GetAttackDamage()) or 60
+    local myMS     = (bot.GetCurrentMovementSpeed and bot:GetCurrentMovementSpeed()) or 300
+    local eMS      = (enemy.GetCurrentMovementSpeed and enemy:GetCurrentMovementSpeed()) or 300
+
+    local nearAllies  = bot:GetNearbyHeroes(1350, false, BOT_MODE_NONE) or {}
+    local nearEnemies = bot:GetNearbyHeroes(1350, true, BOT_MODE_NONE) or {}
+    local enemyCreeps = bot:GetNearbyLaneCreeps(1100, true) or {}
+
+    -- Count lane farm opportunity cost waiting right here in lane
+    local waitingCreeps = 0
+    local dyingCreeps = 0
+    for i = 1, #enemyCreeps do
+        local c = enemyCreeps[i]
+        if U.IsValidEnemy(c) then
+            waitingCreeps = waitingCreeps + 1
+            if (c:GetHealth() or 9999) <= atkDmg * 2.5 then
+                dyingCreeps = dyingCreeps + 1
+            end
+        end
+    end
+
+    -- Evaluate 3.0s kill math (accounts for enemy Wand/Faerie/save supports!)
+    local commit = CM.EvaluateKillCommit(bot, enemy, nearAllies, nearEnemies, 3.0)
+    local killRatio = commit.killRatio or 0
+
+    -- Check enemy tower safety
+    local underTower = isUnderEnemyTower(bot, eLoc)
+    if underTower and (killRatio < 1.38 or myHpPct < 0.62) then
+        return {
+            shouldChase  = false,
+            desire       = 0.0,
+            reason       = "enemy_under_tower_return_farm",
+            killRatio    = killRatio,
+            missedCreeps = dyingCreeps,
+        }
+    end
+
+    -- Check catchability: can we actually stay in range to land the killing blows?
+    local hasReadyCatch = false
+    for s = 0, 5 do
+        local ab = bot.GetAbilityInSlot and bot:GetAbilityInSlot(s) or nil
+        if ab and ab.IsFullyCastable and ab:IsFullyCastable() and ab.IsTrained and ab:IsTrained() then
+            local cr = (ab.GetCastRange and ab:GetCastRange()) or 0
+            if cr >= dist - 80 and cr >= 350 then
+                hasReadyCatch = true
+                break
+            end
+        end
+    end
+    local enemyDisabled = U.IsHardDisabled(enemy) or (enemy.IsRooted and enemy:IsRooted()) or (eMS < myMS - 15)
+    local canCatch = (dist <= atkRange + 150) or enemyDisabled or hasReadyCatch or (myMS >= eMS + 10 and dist <= 650)
+
+    if not canCatch then
+        return {
+            shouldChase  = false,
+            desire       = 0.0,
+            reason       = "cannot_catch_return_to_farm",
+            killRatio    = killRatio,
+            missedCreeps = waitingCreeps,
+        }
+    end
+
+    -- Final Kill-Completion vs Lane-Farm Decision:
+    -- If dying creeps are waiting, require strong lethal certainty (killRatio >= 1.12);
+    -- if no dying creeps are missed and we outnumber them, allow >= 1.00 commit!
+    local reqRatio = (dyingCreeps >= 1) and 1.12 or ((#nearAllies > #nearEnemies) and 0.98 or 1.05)
+    if commit.shouldCommit and killRatio >= reqRatio then
+        return {
+            shouldChase  = true,
+            desire       = math.min(0.88, 0.78 + math.min(0.10, (killRatio - 1.0) * 0.25)),
+            reason       = "complete_lethal_lane_kill",
+            killRatio    = killRatio,
+            missedCreeps = dyingCreeps,
+        }
+    end
+
+    return {
+        shouldChase  = false,
+        desire       = 0.0,
+        reason       = (waitingCreeps >= 1) and "nonlethal_return_to_lane_farm" or "nonlethal_hold_position",
+        killRatio    = killRatio,
+        missedCreeps = waitingCreeps,
+    }
 end
 
 --------------------------------------------------------------------------------
