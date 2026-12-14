@@ -2522,6 +2522,94 @@ local uWW2, aWW2 = HM.ExecuteMasteryMechanics(wwBot)
 assertTrue(uWW2 and aWW2 == "ww_smart_cold_embrace_save", "Winter Wyvern protects low-HP ally from physical carry with Cold Embrace")
 end)()
 
+--------------------------------------------------------------------------------
+-- 29. Unified Gold/XP Combat Modes: Attack, Teamfight, Gank, Support & Push Yield
+--------------------------------------------------------------------------------
+print("\n=== 29. Unified Combat Modes (Attack, Teamfight, Gank, Support & Push Yield) ===")
+;(function()
+local CMM = require(GetScriptDirectory() .. "/ImmortalAI/combat_modes")
+local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+CMM.ResetForTest()
+
+Mock.world.dotaTime = 900
+MS.GetState(TEAM_RADIANT).posture = "EVEN"
+
+-- 1. ATTACK MODE: Decisive commit (>=0.86) on reachable killable enemy, refuses 1v3 suicide!
+local carry = Mock.NewUnit({ name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0, level = 12, hp = 1500, maxHp = 1600, loc = Vector(1000, 1000, 128), attackDamage = 135 })
+local eLina = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 5, level = 11, hp = 650, maxHp = 1200, loc = Vector(1450, 1000, 128), canBeSeen = true })
+Mock.world.currentBot = carry
+Mock.world.heroes = { carry, eLina }
+Mock.world.towers = {}
+
+local atkD, atkPlan = CMM.EvaluateAttackOrTeamfight(carry, false)
+assertTrue(atkD >= 0.86 and atkPlan and atkPlan.mode == "attack" and atkPlan.target == eLina,
+    "Attack mode decisively commits (>=0.86) onto isolated reachable enemy hero")
+local execOk = CMM.ExecuteAttackOrTeamfight(carry, atkPlan)
+assertTrue(execOk, "Attack mode executes clean attack/intercept action")
+
+-- 1v3 suicide brake
+local eAxe  = Mock.NewUnit({ name = "npc_dota_hero_axe", team = TEAM_DIRE, pid = 6, level = 12, hp = 1800, maxHp = 1800, loc = Vector(1350, 1050, 128), canBeSeen = true })
+local eLion = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 7, level = 11, hp = 1100, maxHp = 1100, loc = Vector(1400, 950, 128), canBeSeen = true })
+carry._hp = 800 -- 50% HP 1v3
+Mock.world.heroes = { carry, eLina, eAxe, eLion }
+local suicD = CMM.EvaluateAttackOrTeamfight(carry, false)
+assertTrue(suicD == 0, "Attack mode refuses 1v3 suicide engagement at 50% HP")
+
+-- 2. TEAMFIGHT MODE: 2v2+ clash commits >=0.89 AND rallies teammate 2000u away to join!
+carry._hp = 1500
+local mid   = Mock.NewUnit({ name = "npc_dota_hero_ember_spirit", team = TEAM_RADIANT, pid = 1, level = 13, hp = 1400, maxHp = 1500, loc = Vector(1100, 1050, 128), attackDamage = 110 })
+local off   = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, level = 12, hp = 1700, maxHp = 1800, loc = Vector(-700, 1000, 128), attackDamage = 105 }) -- 2150u away!
+Mock.world.dotaTime = 901
+Mock.world.heroes = { carry, mid, off, eLina, eLion }
+local tfD, tfPlan = CMM.EvaluateAttackOrTeamfight(carry, false)
+assertTrue(tfD >= 0.89 and tfPlan and tfPlan.mode == "teamfight",
+    "Teamfight mode triggers (>=0.89) on 2v2+ clash and broadcasts teamfight rally")
+
+Mock.world.currentBot = off
+local joinD, joinPlan = CMM.EvaluateAttackOrTeamfight(off, false)
+assertTrue(joinD >= 0.87 and joinPlan and joinPlan.mode == "teamfight" and joinPlan.reason == "join_active_teamfight",
+    "Nearby ally (2150u away) immediately collapses to join active teamfight instead of AFK farming")
+
+-- 3. GANK MODE: Pos 2 ganks concrete visible isolated enemy within 2800u; Pos 1 stays farming!
+CMM.ResetForTest()
+Mock.world.dotaTime = 905
+local gankVictim = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, level = 10, hp = 500, maxHp = 1100, loc = Vector(3000, 1000, 128), canBeSeen = true })
+mid._loc = Vector(1000, 1000, 128); mid._hp = 1400; mid._mana = 900; mid._maxMana = 1000
+carry._loc = Vector(1000, 1000, 128); carry._hp = 1500; carry._mana = 600; carry._maxMana = 700
+Mock.world.heroes = { carry, mid, gankVictim }
+Mock.world.currentBot = mid
+local gMid = CMM.EvaluateGank(mid, 2)
+assertTrue(gMid.active and gMid.desire >= 0.80 and gMid.target == gankVictim,
+    "Gank mode activates (>=0.80) for Pos 2 onto concrete visible isolated low-HP target")
+Mock.world.currentBot = carry
+local gCarry = CMM.EvaluateGank(carry, 1)
+assertTrue(not gCarry.active, "Pos 1 carry does not abandon farming to roam without Smoke/Power Rune")
+
+-- 4. SUPPORT MODE: Pos 5 shadows active core from clean backline pocket (higher desire if core is attacking!)
+Mock.world.dotaTime = 910
+local sup = Mock.NewUnit({ name = "npc_dota_hero_oracle", team = TEAM_RADIANT, pid = 4, level = 10, hp = 950, maxHp = 1000, loc = Vector(-500, 1000, 128) })
+carry._loc = Vector(1200, 1000, 128)
+carry._mode = BOT_MODE_ATTACK
+Mock.world.heroes = { carry, sup }
+Mock.world.currentBot = sup
+local supDir = CMM.EvaluateSupport(sup, 5, false)
+assertTrue(supDir.active and supDir.core == carry and supDir.desire >= 0.80,
+    "Support mode escorts active attacking core instead of roaming aimlessly")
+sup._loc = Vector(800, 1000, 128) -- 400u behind core (already in pocket!)
+local supInPocket = CMM.EvaluateSupport(sup, 5, false)
+assertTrue(not supInPocket.active, "Support mode yields once inside 260-620u backline pocket so support can cast/attack")
+
+-- 5. PUSH YIELDS TO ATTACK/TEAMFIGHT: When enemy hero contests within 1350u, Push drops <= 0.48!
+Mock.world.dotaTime = 915
+carry._loc = Vector(1000, 1000, 128)
+eLina._loc = Vector(1400, 1000, 128)
+Mock.world.heroes = { carry, mid, eLina, eLion }
+Mock.world.currentBot = carry
+local pushUnderContest = MS.AdjustPushDesire(carry, LANE_MID, 0.82)
+assertTrue(pushUnderContest <= 0.48,
+    "Push desire yields (<=0.48) when enemy heroes contest within 1350u so Attack/Teamfight (0.86-0.96) always wins first")
+end)()
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

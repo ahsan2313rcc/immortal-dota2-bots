@@ -10,7 +10,10 @@ local okRuneCtrl, ImmortalRune = pcall(require, GetScriptDirectory()..'/Immortal
 if not okRuneCtrl then ImmortalRune = nil end
 local okImmortalHelp, ImmortalHelp = pcall(require, GetScriptDirectory()..'/ImmortalAI/helpers')
 if not okImmortalHelp then ImmortalHelp = nil end
+local okCMM, CMM = pcall(require, GetScriptDirectory()..'/ImmortalAI/combat_modes')
+if not okCMM then CMM = nil end
 local bUseImmortalPlay = false
+local immortalGankDir  = nil
 local immortalSmokeDir = nil
 local immortalObjDir   = nil
 local immortalRuneGankDir = nil
@@ -163,6 +166,7 @@ function GetDesireHelper()
 	-- 	bot:SetTarget( nAttackTarget )
 	-- end
 
+	immortalGankDir     = nil
 	immortalSmokeDir    = nil
 	immortalObjDir      = nil
 	immortalRuneGankDir = nil
@@ -183,6 +187,15 @@ function GetDesireHelper()
 		if okRG and rgDir and rgDir.active and rgDir.desire > 0 then
 			immortalRuneGankDir = rgDir
 			return Clamp(rgDir.desire, 0, 0.84)
+		end
+	end
+
+	-- Dedicated Gank Mode: ONLY targets concrete, visible, isolated/outnumbered enemies (zero aimless roaming!)
+	if CMM and CMM.EvaluateGank then
+		local okG, gDir = pcall(CMM.EvaluateGank, bot, J.GetPosition(bot))
+		if okG and gDir and gDir.active and gDir.desire > 0 then
+			immortalGankDir = gDir
+			return Clamp(gDir.desire, 0, 0.85)
 		end
 	end
 
@@ -213,6 +226,22 @@ function Think()
 	if bUseImmortalPlay and Playmaking and Playmaking.Execute then
 		local okE, didPlay = pcall(Playmaking.Execute, bot)
 		if okE and didPlay then return end
+	end
+
+	if immortalGankDir and immortalGankDir.active then
+		if J.IsValidHero(immortalGankDir.target) and immortalGankDir.target:CanBeSeen() then
+			bot:SetTarget(immortalGankDir.target)
+			local d = GetUnitToUnitDistance(bot, immortalGankDir.target)
+			if d <= (bot:GetAttackRange() or 150) + 320 then
+				bot:Action_AttackUnit(immortalGankDir.target, false)
+			else
+				bot:Action_MoveToLocation(immortalGankDir.moveLoc or immortalGankDir.target:GetLocation())
+			end
+			return
+		elseif immortalGankDir.moveLoc then
+			bot:Action_MoveToLocation(immortalGankDir.moveLoc)
+			return
+		end
 	end
 
 	if immortalRuneGankDir and immortalRuneGankDir.active then
@@ -1026,17 +1055,7 @@ end
 
 function ActualGankDesire()
 	SetupTwinGates()
-
-	if J.IsInLaningPhase()
-	and not bot:WasRecentlyDamagedByAnyHero(2)
-	and (botTarget == nil or #nInRangeEnemy <= 0 or nInRangeEnemy[1] ~= botTarget) then
-		local botLvl = bot:GetLevel()
-		if (J.GetPosition(bot) == 2 and botLvl >= 6 and J.GetHP(bot) > 0.7 and J.GetMP(bot) > 0.5) -- mid player roaming
-		or (J.GetPosition(bot) > 3 and botLvl > 3 and J.GetHP(bot) > 0.6 and J.GetMP(bot) > 0.5) -- supports roaming
-		then
-			return CheckLaneToGank(J.GetPosition(bot))
-		end
-	end
+	-- Replaced by ImmortalAI CMM.EvaluateGank (concrete visible targets only — zero aimless lane wandering!)
 	return BOT_MODE_DESIRE_NONE
 end
 
@@ -1534,15 +1553,21 @@ function ConsiderGeneralRoamingInConditions()
 		
 	-- end
 
-	-- 目前可能会导致bot往敌方队伍里走或者浪费时间乱走被团灭
-	local isBotTryingHardToAttack = J.IsAttacking(bot)
-		or (bot:GetActiveMode() == BOT_MODE_ATTACK and bot:GetActiveModeDesire() > 0.7)
-		or bot:GetActiveMode() == BOT_MODE_ROSHAN
+	-- Only spread out when enemies are actually visible nearby AND we are NOT attacking/pushing/defending/Roshaning!
+	local activeM = bot:GetActiveMode()
+	local isBusyWithTeamObjective = J.IsAttacking(bot)
+		or activeM == BOT_MODE_ATTACK
+		or activeM == BOT_MODE_TEAM_ROAM
+		or activeM == BOT_MODE_ROSHAN
+		or activeM == BOT_MODE_PUSH_TOWER_TOP or activeM == BOT_MODE_PUSH_TOWER_MID or activeM == BOT_MODE_PUSH_TOWER_BOT
+		or activeM == BOT_MODE_DEFEND_TOWER_TOP or activeM == BOT_MODE_DEFEND_TOWER_MID or activeM == BOT_MODE_DEFEND_TOWER_BOT
 		or J.IsDoingRoshan(bot)
 		or GetUnitToLocationDistance(bot, J.GetCurrentRoshanLocation()) < 850
-	ShouldBotsSpreadOut = not isBotTryingHardToAttack and J.Utils.ShouldBotsSpreadOut(bot, 450)
+	ShouldBotsSpreadOut = (not isBusyWithTeamObjective)
+		and nInRangeEnemy ~= nil and #nInRangeEnemy >= 2
+		and J.Utils.ShouldBotsSpreadOut(bot, 450)
 	if ShouldBotsSpreadOut then
-		return 0.91
+		return 0.72
 	end
 
 	if J.IsInLaningPhase() then

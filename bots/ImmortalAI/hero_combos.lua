@@ -100,7 +100,7 @@ end
 
 local function isInFight(bot)
     local m = bot:GetActiveMode()
-    return m == BOT_MODE_ATTACK or m == BOT_MODE_ROAM
+    return m == BOT_MODE_ATTACK or m == BOT_MODE_TEAM_ROAM or m == BOT_MODE_ROAM
         or m == BOT_MODE_DEFEND_TOWER_TOP or m == BOT_MODE_DEFEND_TOWER_MID or m == BOT_MODE_DEFEND_TOWER_BOT
 end
 

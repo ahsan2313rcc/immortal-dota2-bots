@@ -1454,8 +1454,14 @@ function J.IsInTeamFight( bot, nRadius )
 	if nRadius == nil or nRadius > 1600 then nRadius = 1600 end
 
 	local attackModeAllyList = J.GetNearbyHeroes(bot, nRadius, false, BOT_MODE_ATTACK )
+	if #attackModeAllyList >= 2 then return true end
 
-	return #attackModeAllyList >= 2 -- and bot:GetActiveMode() ~= BOT_MODE_RETREAT
+	local teamRoamAllyList = J.GetNearbyHeroes(bot, nRadius, false, BOT_MODE_TEAM_ROAM )
+	if (#attackModeAllyList + #teamRoamAllyList) >= 2 then return true end
+
+	local nearAllies  = J.GetNearbyHeroes(bot, nRadius, false, BOT_MODE_NONE )
+	local nearEnemies = J.GetNearbyHeroes(bot, nRadius, true, BOT_MODE_NONE )
+	return #nearAllies >= 2 and #nearEnemies >= 2
 
 end
 

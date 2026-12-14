@@ -477,9 +477,16 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
         return math.min(d, 0.12)
     end
 
+    -- Yield Push to Attack/Teamfight (0.86-0.96) when enemy heroes actively contest our push!
+    -- Bots KILL the defending enemies first, then melt the tower cleanly instead of dying hitting creeps!
+    local closeEnemies = bot:GetNearbyHeroes(1350, true, BOT_MODE_NONE) or {}
+    if #closeEnemies >= 1 and st.postFightCall ~= "push" then
+        return math.min(d, 0.48)
+    end
+
     -- Unified Post-Fight 5-Man Push Call: all 5 push rallyLane together when enemies are wiped!
     if st.postFightCall == "push" and lane == st.rallyLane then
-        return math.min(0.92, math.max(d + 0.18, 0.84))
+        return math.min(0.88, math.max(d + 0.16, 0.84))
     elseif st.postFightCall == "roshan" then
         -- Don't split-push while team is rallying Roshan!
         d = math.min(d, 0.45)
@@ -491,7 +498,7 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
             local distT = st.siegePush.towerLoc and U.Dist2D(bot:GetLocation(), st.siegePush.towerLoc) or 9999
             if distT <= 4200 then
                 local boost = st.siegePush.hasSiegeCreep and 0.82 or 0.78
-                return math.min(0.86, math.max(d + 0.16, boost))
+                return math.min(0.84, math.max(d + 0.14, boost))
             end
         elseif lane ~= st.siegePush.lane then
             -- Keep teammates grouped on the chosen siege lane instead of splitting 1-1-1!
@@ -505,9 +512,9 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
         if lane == st.expansionPush.lane and U.GetHealthPct(bot) >= 0.55 then
             local distT = st.expansionPush.towerLoc and U.Dist2D(bot:GetLocation(), st.expansionPush.towerLoc) or 9999
             if distT <= 5200 then
-                local boost = (st.expansionPush.tier == 1) and 0.79 or 0.76
+                local boost = (st.expansionPush.tier == 1) and 0.78 or 0.75
                 if st.posture == "DOMINATING" or timing.teamSpikeActive then boost = boost + 0.04 end
-                return math.min(0.85, math.max(d + 0.18, boost))
+                return math.min(0.83, math.max(d + 0.14, boost))
             end
         elseif lane ~= st.expansionPush.lane then
             -- Collapse teammates onto the single expansion objective instead of splitting!

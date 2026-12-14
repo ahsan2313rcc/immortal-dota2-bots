@@ -1,0 +1,479 @@
+--------------------------------------------------------------------------------
+-- ImmortalAI: Unified Gold/XP-First Combat & Role Mode Engine
+--
+-- Core Philosophy:
+--   Win Dota by maximizing net Gold & XP advantage:
+--     (1) Kill enemy heroes (Teamfights, Skirmishes, High-Value Ganks)
+--     (2) Kill enemy towers & Roshan (Objectives)
+--     (3) Farm creeps/camps continuously & deny enemy farm (Zero aimless roaming!)
+--
+-- Clean, Non-Overlapping Mode Hierarchy (wired into Valve's native modes):
+--   1. SURVIVE   (mode_retreat_generic)     : Only when genuinely dying/outnumbered
+--   2. TEAMFIGHT (mode_attack_generic)      : 0.89-0.96 (all nearby allies commit together!)
+--   3. ATTACK    (mode_attack_generic)      : 0.86-0.93 (decisive kill/skirmish commit)
+--   4. DEFEND    (mode_defend_tower_*)      : 0.84-0.98 (protect towers/base; hands off to ATTACK on contact)
+--   5. GANK      (mode_roam_generic)        : 0.78-0.85 (concrete visible isolated target only — NO aimless roaming!)
+--   6. SUPPORT   (mode_team_roam_generic)   : 0.72-0.82 (Pos 4/5 shadows active core + saves/stacks/denies)
+--   7. PUSH/ROSH (mode_push_tower_* / rosh) : 0.72-0.84 (yields to ATTACK when enemies contest!)
+--   8. FARM/LANE (mode_farm / mode_laning)  : 0.55-0.74 (default Gold/XP engine when no fight/objective)
+--------------------------------------------------------------------------------
+
+local U   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+local CM  = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
+local TFC = require(GetScriptDirectory() .. "/ImmortalAI/teamfight_and_chase")
+local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+
+local CMM = {}
+
+-- Shared per-team active teamfight rally state (so ALL 5 allies collapse onto the same clash!)
+local teamFightRally = {} -- [team] = { loc = Vector, target = unit, allies = n, enemies = n, expires = t }
+
+-- Per-bot active mode plan cache
+local botPlans = {} -- [pid] = { kind, mode, target, moveLoc, desire, reason, updatedAt }
+
+local function getNow()
+    if DotaTime then return DotaTime() end
+    if GameTime then return GameTime() end
+    return 0
+end
+
+function CMM.ResetForTest()
+    teamFightRally = {}
+    botPlans = {}
+end
+
+local function isUnderEnemyTower(bot, loc)
+    if not U.IsValidUnit(bot) or not loc then return false end
+    local towers = bot:GetNearbyTowers(1350, true) or {}
+    for i = 1, #towers do
+        if U.IsValidUnit(towers[i]) and U.Dist2D(loc, towers[i]:GetLocation()) <= 850 then
+            return true
+        end
+    end
+    return false
+end
+
+local function isNearEnemyFountain(team, loc)
+    local enemyTeam = (team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+    return U.Dist2D(loc, U.GetTeamFountain(enemyTeam)) <= 1550
+end
+
+-- Simple, clean Gold/XP expected value check for engaging a hero target:
+-- Hero kill swing ≈ 300-600g + XP + enemy downtime (~1.5 waves denied), vs death risk.
+local function isWinnableEngagement(bot, target, nearAllies, nearEnemies, isLaning)
+    if not U.IsValidEnemy(target) or not U.IsRealHero(target) then return false, 0, "invalid" end
+    if U.IsInvulnerableOrProtected(target) then return false, 0, "protected" end
+
+    local team = bot:GetTeam()
+    local bLoc = bot:GetLocation()
+    local tLoc = target:GetLocation()
+    if isNearEnemyFountain(team, tLoc) then return false, 0, "enemy_fountain" end
+
+    local myHp  = U.GetHealthPct(bot)
+    local tHp   = U.GetHealthPct(target)
+    local tAbs  = target:GetHealth() or 1000
+    local dist  = U.Dist2D(bLoc, tLoc)
+    local aCnt  = math.max(1, #(nearAllies or {}))
+    local eCnt  = math.max(1, #(nearEnemies or {}))
+
+    -- Never suicide at <26% HP unless target is a 1-hit kill right next to us!
+    if myHp < 0.26 and not (tAbs <= 240 and dist <= (bot:GetAttackRange() or 150) + 220) then
+        return false, 0, "low_hp"
+    end
+
+    -- Never 1v3 or 2v4 suicide unless finishing a guaranteed 1-hit kill
+    if eCnt >= aCnt + 2 and myHp < 0.70 then
+        return false, 0, "heavily_outnumbered"
+    end
+
+    -- Tower dive check: only dive enemy tower if we outnumber OR guaranteed lethal finish & healthy
+    if isUnderEnemyTower(bot, tLoc) then
+        local safeDive = (aCnt >= eCnt + 2 and myHp >= 0.55)
+            or (tAbs <= 280 and myHp >= 0.52 and dist <= (bot:GetAttackRange() or 150) + 250)
+        if not safeDive then
+            return false, 0, "tower_dive_unsafe"
+        end
+    end
+
+    -- During early laning (0-8 min), don't abandon creep waves for low-chance 1v1 chases!
+    if isLaning and eCnt == 1 and aCnt <= 1 and tHp > 0.42 and dist > (bot:GetAttackRange() or 150) + 220 then
+        return false, 0, "laning_keep_farming"
+    end
+
+    -- Compute real kill-commit math (damage vs enemy HP/heals)
+    local commit = CM.EvaluateKillCommit(bot, target, nearAllies, nearEnemies, 4.0)
+    local killScore = (commit.killRatio or 0.5) * 60 + (1.0 - tHp) * 45 + (aCnt - eCnt) * 20
+    if commit.isLethal then killScore = killScore + 35 end
+    if U.IsDisabled(target) then killScore = killScore + 25 end
+
+    -- Commit if: numbers even/advantage OR lethal kill OR multi-hero teamfight (aCnt >= 2)
+    if aCnt >= eCnt or commit.isLethal or (aCnt >= 2 and eCnt >= 2 and myHp >= 0.34) then
+        return true, killScore, commit.isLethal and "lethal_kill" or "favorable_fight"
+    end
+    return false, killScore, "unfavorable_numbers"
+end
+
+--------------------------------------------------------------------------------
+-- 1. DEDICATED ATTACK & TEAMFIGHT MODE (wired into mode_attack_generic.lua)
+--    Runs in Valve's native BOT_MODE_ATTACK so J.IsInTeamFight() and all 128
+--    BotLib/hero_*.lua scripts automatically recognize teamfights & cast ults!
+--
+--    Returns: desire (0..0.96), plan ({ mode="teamfight"|"attack", target, moveLoc, reason })
+--------------------------------------------------------------------------------
+function CMM.EvaluateAttackOrTeamfight(bot, isLaning)
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return 0.0, nil end
+
+    local team  = bot:GetTeam()
+    local bLoc  = bot:GetLocation()
+    local myHp  = U.GetHealthPct(bot)
+    local now   = getNow()
+    local pid   = (bot.GetPlayerID and bot:GetPlayerID()) or 0
+
+    -- Scan local combat (1550u) AND broader rally window (2400u)
+    local nearEnemies = bot:GetNearbyHeroes(1550, true, BOT_MODE_NONE) or {}
+    local nearAllies  = bot:GetNearbyHeroes(1650, false, BOT_MODE_NONE) or {}
+    local aCnt = math.max(1, #nearAllies)
+    local eCnt = #nearEnemies
+
+    -- A. LIVE TEAMFIGHT (2+ enemies OR 2+ allies clashing right here!)
+    if eCnt >= 1 then
+        local focusTarget = TFC.SelectTeamfightFocus(bot, nearEnemies, nearAllies)
+        if not focusTarget then
+            -- Fallback: pick closest valid visible enemy hero
+            local bestD = 99999
+            for i = 1, eCnt do
+                local e = nearEnemies[i]
+                if U.IsValidEnemy(e) and U.IsRealHero(e) and not e:IsInvulnerable() then
+                    local d = U.Dist2D(bLoc, e:GetLocation())
+                    if d < bestD then bestD = d; focusTarget = e end
+                end
+            end
+        end
+
+        if focusTarget and U.IsValidEnemy(focusTarget) then
+            local okFight, score, why = isWinnableEngagement(bot, focusTarget, nearAllies, nearEnemies, isLaning)
+            if okFight then
+                local isTeamfight = (eCnt >= 2 and aCnt >= 2) or (aCnt >= 3)
+                local desire
+                if isTeamfight then
+                    -- Broadcast teamfight rally point so nearby teammates within 2400u collapse immediately!
+                    teamFightRally[team] = {
+                        loc     = focusTarget:GetLocation(),
+                        target  = focusTarget,
+                        allies  = aCnt,
+                        enemies = eCnt,
+                        expires = now + 3.5,
+                    }
+                    desire = math.min(0.96, 0.89 + math.min(0.06, (score / 180) * 0.06))
+                else
+                    -- Clean solo/small skirmish kill commit (beats Farm 0.74 & Push 0.82!)
+                    desire = math.min(0.93, 0.86 + math.min(0.06, (1.0 - U.GetHealthPct(focusTarget)) * 0.07))
+                end
+
+                local plan = {
+                    mode      = isTeamfight and "teamfight" or "attack",
+                    target    = focusTarget,
+                    moveLoc   = focusTarget:GetLocation(),
+                    desire    = desire,
+                    reason    = isTeamfight and ("teamfight_" .. why) or ("attack_" .. why),
+                    updatedAt = now,
+                }
+                botPlans[pid] = plan
+                return desire, plan
+            end
+        end
+    end
+
+    -- B. TEAMFIGHT REINFORCEMENT: An active teamfight is happening within 2400u!
+    --    Walk straight in to join teammates instead of farming a camp 1800u away while allies die 3v5!
+    local rally = teamFightRally[team]
+    if (not isLaning) and rally and now <= rally.expires and myHp >= 0.45 then
+        local rLoc = (U.IsValidEnemy(rally.target) and rally.target:GetLocation()) or rally.loc
+        if rLoc then
+            local distR = U.Dist2D(bLoc, rLoc)
+            if distR <= 2600 then
+                local desire = (distR <= 1600) and 0.91 or 0.87
+                local plan = {
+                    mode      = "teamfight",
+                    target    = U.IsValidEnemy(rally.target) and rally.target or nil,
+                    moveLoc   = rLoc,
+                    desire    = desire,
+                    reason    = "join_active_teamfight",
+                    updatedAt = now,
+                }
+                botPlans[pid] = plan
+                return desire, plan
+            end
+        end
+    end
+
+    -- C. ALLY UNDER ATTACK NEARBY (within 2200u): Collapse to turn a gank into a kill!
+    if myHp >= 0.45 and GetUnitList and UNIT_LIST_ALLIED_HEROES and UNIT_LIST_ENEMY_HEROES then
+        local allAllies  = U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)
+        local allEnemies = U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)
+        if #allEnemies >= 1 then
+            for i = 1, #allAllies do
+                local a = allAllies[i]
+                if a ~= bot and U.IsValidUnit(a) and U.IsRealHero(a) and a:GetTeam() == team then
+                    local distA = U.Dist2D(bLoc, a:GetLocation())
+                    if distA <= (isLaning and 1350 or 2300) then
+                        -- Check if an enemy hero is attacking or right next to this ally!
+                        local closestAttacker, bestD = nil, 950
+                        local eAroundAlly = 0
+                        for j = 1, #allEnemies do
+                            local e = allEnemies[j]
+                            if U.IsValidEnemy(e) and U.IsRealHero(e) and not e:IsInvulnerable() then
+                                local de = U.Dist2D(a:GetLocation(), e:GetLocation())
+                                if de <= 950 then
+                                    eAroundAlly = eAroundAlly + 1
+                                    if de < bestD then bestD = de; closestAttacker = e end
+                                end
+                            end
+                        end
+                        if closestAttacker and eAroundAlly >= 1 and eAroundAlly <= 3
+                            and (U.GetHealthPct(a) < 0.78 or (a.WasRecentlyDamagedByAnyHero and a:WasRecentlyDamagedByAnyHero(2.5))) then
+                            local desire = (eAroundAlly >= 2) and 0.90 or 0.87
+                            local plan = {
+                                mode      = (eAroundAlly >= 2) and "teamfight" or "attack",
+                                target    = closestAttacker,
+                                moveLoc   = closestAttacker:GetLocation(),
+                                desire    = desire,
+                                reason    = "help_fighting_ally",
+                                updatedAt = now,
+                            }
+                            botPlans[pid] = plan
+                            return desire, plan
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    botPlans[pid] = nil
+    return 0.0, nil
+end
+
+-- Executes Attack / Teamfight Movement with Clean Orb-Walking & Backline Spacing!
+function CMM.ExecuteAttackOrTeamfight(bot, plan)
+    if not U.IsValidUnit(bot) or not plan then return false end
+    local target = plan.target
+    local bLoc   = bot:GetLocation()
+
+    if target and U.IsValidEnemy(target) and not target:IsInvulnerable() then
+        bot:SetTarget(target)
+        local tLoc = target:GetLocation()
+        local dist = U.Dist2D(bLoc, tLoc)
+        local atkRange = (bot.GetAttackRange and bot:GetAttackRange()) or 150
+
+        -- Clean orb-walking / backline kiting between auto-attacks
+        local nowT    = getNow()
+        local lastAtk = (bot.GetLastAttackTime and bot:GetLastAttackTime()) or 0
+        local atkPt   = (bot.GetAttackPoint and bot:GetAttackPoint()) or 0.35
+        local secPerA = (bot.GetSecondsPerAttack and bot:GetSecondsPerAttack()) or 1.0
+        local sinceA  = nowT - lastAtk
+        local inBackswing = (lastAtk > 0) and (sinceA > atkPt + 0.03) and (sinceA < secPerA * 0.82)
+
+        if inBackswing then
+            -- Ranged backliner steps back if melee enemy is in their face
+            if atkRange >= 420 and ((target.GetAttackRange and target:GetAttackRange()) or 150) <= 300
+                and dist < 330 and U.GetHealthPct(bot) < 0.78 then
+                bot:Action_MoveToLocation(U.PointTowards(bLoc, U.GetTeamFountain(bot:GetTeam()), 260))
+                return true
+            -- Melee hero steps ahead of fleeing enemy toward enemy fountain during backswing
+            elseif atkRange < 350 and dist > math.max(115, atkRange - 15) and dist < 550 then
+                local enemyTeam = (bot:GetTeam() == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+                bot:Action_MoveToLocation(U.PointTowards(tLoc, U.GetTeamFountain(enemyTeam), 140))
+                return true
+            end
+        end
+
+        if dist > atkRange + 320 then
+            -- Cut off enemy's retreat route toward their fountain so they can't walk away!
+            local enemyTeam = (bot:GetTeam() == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+            local cutOff = U.PointTowards(tLoc, U.GetTeamFountain(enemyTeam), math.min(220, dist * 0.25))
+            bot:Action_MoveToLocation(cutOff)
+            return true
+        end
+
+        bot:Action_AttackUnit(target, false)
+        return true
+    elseif plan.moveLoc then
+        bot:Action_MoveToLocation(plan.moveLoc)
+        return true
+    end
+
+    return false
+end
+
+--------------------------------------------------------------------------------
+-- 2. DEDICATED GANK MODE (wired into mode_roam_generic.lua -> BOT_MODE_ROAM)
+--    ZERO aimless wandering! ONLY triggers when a concrete, visible, isolated
+--    enemy within 3000u offers a high-probability kill (Gold/XP swing > farming)!
+--
+--    Returns: { active = bool, desire = number, target = unit, moveLoc = Vector, reason = string }
+--------------------------------------------------------------------------------
+function CMM.EvaluateGank(bot, posRole)
+    local none = { active = false, desire = 0, reason = "no_gank_target" }
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return none end
+
+    local now = getNow()
+    if now < 360 then return none end -- Don't abandon early lanes before 6:00!
+
+    -- Pos 1 stays focused on Gold/XP farming unless Smoked or Power-Runed; Pos 2/3/4 are gankers!
+    local isSmoked = bot:HasModifier("modifier_smoke_of_deceit")
+    local hasPowerRune = bot:HasModifier("modifier_rune_haste")
+        or bot:HasModifier("modifier_rune_doubledamage")
+        or bot:HasModifier("modifier_rune_invis")
+    if posRole == 1 and not (isSmoked or hasPowerRune) then return none end
+    if posRole == 5 and not isSmoked then return none end
+
+    if U.GetHealthPct(bot) < 0.65 or U.GetManaPct(bot) < 0.38 then return none end
+
+    -- If enemies are ALREADY right here (<1400u), Attack/Teamfight mode handles it!
+    local closeEnemies = bot:GetNearbyHeroes(1350, true, BOT_MODE_NONE) or {}
+    if #closeEnemies >= 1 then return none end
+
+    local team = bot:GetTeam()
+    local st = MS.GetState(team)
+    if st.posture == "DEFEND_BASE" and (st.enemiesAtBase or 0) >= 1 then return none end
+
+    local bLoc = bot:GetLocation()
+    local enemyTeam = (team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+    local enemyFountain = U.GetTeamFountain(enemyTeam)
+
+    local allEnemies = U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)
+    local allAllies  = U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)
+    if #allEnemies == 0 then return none end
+
+    local maxGankRange = isSmoked and 3800 or (hasPowerRune and 3400 or 2800)
+    local bestTarget, bestScore = nil, 0
+
+    for i = 1, #allEnemies do
+        local e = allEnemies[i]
+        if U.IsValidEnemy(e) and U.IsRealHero(e) and not e:IsInvulnerable() then
+            local eLoc = e:GetLocation()
+            local dist = U.Dist2D(bLoc, eLoc)
+            if dist >= 1100 and dist <= maxGankRange and U.Dist2D(eLoc, enemyFountain) > 2600 then
+                -- Count enemies near target vs allies already near target
+                local eNear, aNear = 0, 0
+                for j = 1, #allEnemies do
+                    if j ~= i and U.IsValidEnemy(allEnemies[j]) and U.Dist2D(eLoc, allEnemies[j]:GetLocation()) <= 1500 then
+                        eNear = eNear + 1
+                    end
+                end
+                for j = 1, #allAllies do
+                    local a = allAllies[j]
+                    if a ~= bot and U.IsValidUnit(a) and U.IsRealHero(a) and a:GetTeam() == team
+                        and U.Dist2D(eLoc, a:GetLocation()) <= 1600 then
+                        aNear = aNear + 1
+                    end
+                end
+
+                -- Only gank when we will outnumber the target (1 + aNear > 1 + eNear, or isolated low-HP target!)
+                local tHp = U.GetHealthPct(e)
+                local outnumberedWin = (1 + aNear) >= (1 + eNear + 1)
+                local soloKillable   = (eNear == 0 and (tHp < 0.60 or isSmoked or hasPowerRune))
+                if outnumberedWin or soloKillable then
+                    local score = 60 + (1.0 - tHp) * 55 + aNear * 25 - eNear * 35 - (dist / 55.0)
+                    if isSmoked then score = score + 22 end
+                    if hasPowerRune then score = score + 18 end
+                    if score > bestScore then
+                        bestScore  = score
+                        bestTarget = e
+                    end
+                end
+            end
+        end
+    end
+
+    if bestTarget and bestScore >= 45 then
+        local eLoc = bestTarget:GetLocation()
+        -- Cut off behind enemy toward enemy fountain (true flanking gank angle!)
+        local interceptLoc = U.PointTowards(eLoc, enemyFountain, 360)
+        return {
+            active  = true,
+            desire  = isSmoked and 0.84 or 0.80,
+            target  = bestTarget,
+            moveLoc = interceptLoc,
+            reason  = isSmoked and "smoke_gank_isolated" or "high_value_gank",
+        }
+    end
+    return none
+end
+
+--------------------------------------------------------------------------------
+-- 3. DEDICATED SUPPORT MODE (wired into mode_team_roam_generic.lua)
+--    Stops Pos 4/5 supports from wandering aimlessly across the map!
+--    After laning, supports ESCORT & PROTECT their active core (Pos 1/2/3)
+--    from clean backline spacing (450-650u toward fountain) so they are ALWAYS
+--    present to save, disable, and turn every skirmish into a won teamfight!
+--
+--    Returns: { active = bool, desire = number, core = unit, moveLoc = Vector, reason = string }
+--------------------------------------------------------------------------------
+function CMM.EvaluateSupport(bot, posRole, isLaning)
+    local none = { active = false, desire = 0, reason = "not_support_escort" }
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return none end
+    if posRole ~= 4 and posRole ~= 5 then return none end
+    if isLaning then return none end -- Laning phase handled by lane positioning + laning_brain
+    if U.GetHealthPct(bot) < 0.35 then return none end
+
+    local team = bot:GetTeam()
+    local bLoc = bot:GetLocation()
+    local fountain = U.GetTeamFountain(team)
+
+    -- Pick the best active allied core to shadow & protect (prefer pushing/fighting/forward cores!)
+    local allAllies = U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)
+    local bestCore, bestScore = nil, -9999
+
+    for i = 1, #allAllies do
+        local a = allAllies[i]
+        if a ~= bot and U.IsValidUnit(a) and U.IsRealHero(a) and a:GetTeam() == team then
+            local aLoc = a:GetLocation()
+            local dist = U.Dist2D(bLoc, aLoc)
+            -- Don't escort a hero sitting in fountain
+            if U.Dist2D(aLoc, fountain) > 1800 and dist <= 4800 then
+                local nw  = (a.GetNetWorth and a:GetNetWorth()) or ((a.GetLevel and a:GetLevel() or 1) * 500)
+                local sc  = nw * 0.01 - dist * 0.018
+                local mode = a.GetActiveMode and a:GetActiveMode() or 0
+                -- Strongly prefer escorting a core who is attacking, pushing, defending, or Roshaning!
+                if mode == BOT_MODE_ATTACK or mode == BOT_MODE_TEAM_ROAM then sc = sc + 90
+                elseif mode == BOT_MODE_PUSH_TOWER_TOP or mode == BOT_MODE_PUSH_TOWER_MID or mode == BOT_MODE_PUSH_TOWER_BOT then sc = sc + 65
+                elseif mode == BOT_MODE_ROSHAN then sc = sc + 75 end
+                -- Pos 5 slightly prefers protecting highest-networth carry; Pos 4 prefers playmaking core
+                if posRole == 5 then sc = sc + nw * 0.005 end
+                if sc > bestScore then
+                    bestScore = sc
+                    bestCore  = a
+                end
+            end
+        end
+    end
+
+    if not bestCore then return none end
+
+    local cLoc = bestCore:GetLocation()
+    local distToCore = U.Dist2D(bLoc, cLoc)
+
+    -- Already in clean support backline pocket (320-680u behind core)? Yield so support can auto-attack/cast/stack!
+    if distToCore <= 620 and distToCore >= 260 then
+        return none
+    end
+
+    -- Stand 460u behind the core toward our fountain (safe from AoE initiation, in range for Grave/Glimmer/Hex!)
+    local escortLoc = U.PointTowards(cLoc, fountain, 460)
+    local desire = (distToCore > 1400) and 0.76 or 0.72
+    if bestCore.GetActiveMode and bestCore:GetActiveMode() == BOT_MODE_ATTACK then
+        desire = 0.82 -- Hustle to back up a fighting core!
+    end
+
+    return {
+        active  = true,
+        desire  = desire,
+        core    = bestCore,
+        moveLoc = escortLoc,
+        reason  = "support_escort_core",
+    }
+end
+
+return CMM

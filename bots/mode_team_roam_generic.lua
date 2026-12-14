@@ -15,8 +15,11 @@ local okTFC, TFC = pcall(require, GetScriptDirectory()..'/ImmortalAI/teamfight_a
 if not okTFC then TFC = nil end
 local okLB, LaningBrain = pcall(require, GetScriptDirectory()..'/ImmortalAI/laning_brain')
 if not okLB then LaningBrain = nil end
-local immortalFightPlan = nil
-local immortalLanePlan = nil
+local okCMM, CMM = pcall(require, GetScriptDirectory()..'/ImmortalAI/combat_modes')
+if not okCMM then CMM = nil end
+local immortalFightPlan  = nil
+local immortalLanePlan   = nil
+local immortalSupportDir = nil
 
 local X = {}
 local team = GetTeam()
@@ -68,9 +71,9 @@ local function SetStickyTarget(t)
 end
 
 local function CapForLanePush(desire)
-    -- keep "team roam" from overpowering laning/pushing micro
-    if J.IsInLaningPhase() or J.IsPushing(bot) then
-        if desire > 0.9 then return 0.72 end  -- soft ceiling
+    -- Only soften lane-phase non-urgent roam; NEVER cap hero combat / helping allies!
+    if J.IsInLaningPhase() and not ShouldHelpAlly and not ShouldHelpWhenCoreIsTargeted and immortalFightPlan == nil then
+        if desire > 0.92 then return 0.86 end
     end
     return desire
 end
@@ -138,9 +141,13 @@ function GetDesireHelper()
         return RemapValClamped(J.GetHP(bot), 0, 0.6, BOT_MODE_DESIRE_NONE, 0.98)
     end
 
-	hTargetCreep = X.GetLastHitCreep()
-	if J.IsValid(hTargetCreep) and J.CanBeAttacked(hTargetCreep) then
-		return 1.5
+	-- Only snap-lasthit creeps when NO enemy heroes are actively clashing nearby!
+	hTargetCreep = nil
+	if J.IsInLaningPhase() or #nearbyEnemies == 0 then
+		hTargetCreep = X.GetLastHitCreep()
+		if J.IsValid(hTargetCreep) and J.CanBeAttacked(hTargetCreep) then
+			return J.IsInLaningPhase() and 0.92 or 0.76
+		end
 	end
 
     if not bot:IsAlive() or bot:GetCurrentActionType() == BOT_ACTION_TYPE_DELAY then
@@ -164,8 +171,6 @@ function GetDesireHelper()
     end
 
     -- ImmortalAI Laning Pressure, Aggressive Denies & Lethal Kill-Commit vs Return-to-Farm
-    -- Preserves Valve's native C++ mode_laning_generic.lua for smooth lane movement/CS while
-    -- surgically firing denies, tower-aggro drops, wave-safe harass, and lethal kill completions!
     immortalLanePlan = nil
     if J.IsInLaningPhase() and LaningBrain and LaningBrain.EvaluateLaneAction
         and (not J.IsRetreating(bot)) and (not J.IsDefending(bot)) and J.GetHP(bot) >= 0.36 then
@@ -192,15 +197,23 @@ function GetDesireHelper()
         end
     end
 
-    -- ImmortalAI Decisive Out-of-Position Punish & Coordinated 5v5 Focus-Fire
-    -- Runs before generic CarryFindTarget/SupportFindTarget so all teammates burst the SAME
-    -- high-value target (channelers, BKB-down cores, backline saves) and skip Grave/BladeMail/Aeon!
-    -- Preserves clean laning CS early unless enemy is outnumbered!
+    -- Dedicated Support Mode (Pos 4/5): Shadow & escort active core from clean backline spacing!
+    -- Eliminates aimless support roaming while yielding cleanly to Attack/Teamfight (0.86+) & Defend (0.84+).
+    immortalSupportDir = nil
+    if IsSupport and CMM and CMM.EvaluateSupport then
+        local okSup, supDir = pcall(CMM.EvaluateSupport, bot, J.GetPosition(bot), J.IsInLaningPhase())
+        if okSup and supDir and supDir.active and supDir.desire > 0 then
+            immortalSupportDir = supDir
+            return supDir.desire
+        end
+    end
+
+    -- ImmortalAI Decisive Out-of-Position Punish & Coordinated 5v5 Focus-Fire (backup to mode_attack_generic)
     immortalFightPlan = nil
     local bAllowFocusOverride = (not J.IsInLaningPhase()) or (#nearbyAllies >= #nearbyEnemies + 1)
     if bAllowFocusOverride and J.GetHP(bot) >= 0.35 and #nearbyEnemies >= 1 and TFC and TFC.EvaluateTeamfight then
         local okF, plan = pcall(TFC.EvaluateTeamfight, bot)
-        if okF and plan and plan.action == "focus_attack" and plan.target then
+        if okF and plan and (plan.action == "focus_attack" or plan.action == "chase") and plan.target then
             local allowChase = true
             if J.IsInLaningPhase() and LaningBrain and LaningBrain.ShouldChaseKillOrReturnToFarm then
                 local okCh, chDec = pcall(LaningBrain.ShouldChaseKillOrReturnToFarm, bot, plan.target)
@@ -223,6 +236,7 @@ function GetDesireHelper()
     and bot:GetActiveMode() ~= BOT_MODE_OUTPOST
     and bot:GetActiveMode() ~= BOT_MODE_WARD
     and bot:GetActiveMode() ~= BOT_MODE_ATTACK
+    and bot:GetActiveMode() ~= BOT_MODE_TEAM_ROAM
     and bot:GetActiveMode() ~= BOT_MODE_DEFEND_ALLY
     and bot:GetActiveMode() ~= BOT_MODE_ROAM then
         return BOT_ACTION_DESIRE_NONE
@@ -371,6 +385,7 @@ function OnEnd()
     PickedItem = nil
     immortalFightPlan = nil
     immortalLanePlan = nil
+    immortalSupportDir = nil
 end
 
 -- ==============================
@@ -401,8 +416,14 @@ function Think()
 		end
 	end
 
+	-- Dedicated Support Mode: Pos 4/5 shadows & escorts active core from safe backline pocket
+	if immortalSupportDir ~= nil and immortalSupportDir.active and immortalSupportDir.moveLoc then
+		bot:Action_MoveToLocation(immortalSupportDir.moveLoc)
+		return
+	end
+
 	-- ImmortalAI Decisive Out-of-Position Punish, CanBeAttacked Guard & Orb-Walking / Kiting
-	if immortalFightPlan ~= nil and immortalFightPlan.action == "focus_attack"
+	if immortalFightPlan ~= nil and (immortalFightPlan.action == "focus_attack" or immortalFightPlan.action == "chase")
 		and J.Utils.IsValidUnit(immortalFightPlan.target)
 		and immortalFightPlan.target:IsAlive()
 		and X.CanBeAttacked(immortalFightPlan.target) then

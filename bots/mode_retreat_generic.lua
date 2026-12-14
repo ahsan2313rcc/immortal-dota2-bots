@@ -303,7 +303,7 @@ function GetDesireHelper()
         return nCompletItemDesire
     end
 
-    -- ==== nearby counts (reusing context + last-seen augmentation) ====
+    -- ==== nearby counts (symmetric 1800u radius so bots don't flee fair fights at 75% HP!) ====
     local nEnemyNearbyCount = #nEnemyHeroes
     local nAllyNearbyCount  = #nAllyHeroes
 
@@ -313,7 +313,7 @@ function GetDesireHelper()
             local info = GetHeroLastSeenInfo(id)
             if info ~= nil then
                 local dInfo = info[1]
-                if dInfo ~= nil and GetUnitToLocationDistance(bot, dInfo.location) <= 3200 and dInfo.time_since_seen <= 5.0 then
+                if dInfo ~= nil and GetUnitToLocationDistance(bot, dInfo.location) <= 1800 and dInfo.time_since_seen <= 4.0 then
                     unseenCount = unseenCount + 1
                 end
             end
@@ -352,13 +352,17 @@ function GetDesireHelper()
 
     if nEnemyNearbyCount > 0 then
         if nEnemyNearbyCount - nAllyNearbyCount > 0 then
-            nDesire = nDesire + (nEnemyNearbyCount - nAllyNearbyCount) * (0.75 / 4)
+            nDesire = nDesire + (nEnemyNearbyCount - nAllyNearbyCount) * (0.60 / 4)
             if J.IsInLaningPhase() then
-                nDesire = nDesire + (#J.GetHeroesTargetingUnit(nEnemyHeroes, bot)) * (0.75 / 4)
+                nDesire = nDesire + (#J.GetHeroesTargetingUnit(nEnemyHeroes, bot)) * (0.65 / 4)
             end
         end
 
-        if not bWeAreStronger and nEnemyNearbyCount >= nAllyNearbyCount then nDesire = nDesire + 0.25 end
+        if not bWeAreStronger and nEnemyNearbyCount > nAllyNearbyCount then nDesire = nDesire + 0.18 end
+        -- Stand & fight during active teamfights when healthy (>=38% HP) and not heavily outnumbered!
+        if bTeamFight and botHP >= 0.38 and nAllyNearbyCount + 1 >= nEnemyNearbyCount then
+            nDesire = nDesire - 0.22
+        end
         if nAllyNearbyCount >= nEnemyNearbyCount or bWeAreStronger then
             if bot:HasModifier('modifier_oracle_false_promise_timer') and J.GetModifierTime(bot, 'modifier_oracle_false_promise_timer') > 2.0 and J.IsUnitNearby(bot, nAllyHeroes, 1200, 'npc_dota_hero_oracle', true) then
                 nDesire = nDesire - 0.25
