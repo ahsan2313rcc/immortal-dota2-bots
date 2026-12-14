@@ -121,6 +121,7 @@ end
 --------------------------------------------------------------------------------
 function MS.ResetForTest()
     teamStates = {}
+    if U.ResetCacheForTest then U.ResetCacheForTest() end
 end
 
 function MS.GetState(team, forceRefresh)
@@ -162,8 +163,8 @@ function MS.GetState(team, forceRefresh)
 
     -- Count visible enemies to know if the map is dark (dangerous when behind!)
     local visibleEnemies = 0
-    if GetUnitList and UNIT_LIST_ENEMY_HEROES then
-        local eList = GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}
+    if UNIT_LIST_ENEMY_HEROES then
+        local eList = U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)
         for i = 1, #eList do
             if U.IsValidEnemy(eList[i]) and U.IsRealHero(eList[i]) then
                 visibleEnemies = visibleEnemies + 1
@@ -172,6 +173,18 @@ function MS.GetState(team, forceRefresh)
     end
     local missingAliveEnemies = math.max(0, aliveEnemies - visibleEnemies)
     local enemyUlts = EI.CountEnemyTeamfightUlts(team)
+
+    -- Unified Post-Fight 5-Man Objective Call (prevents team splitting 2 push / 1 rosh / 2 jungle!)
+    local postFightCall = "none"
+    if (aliveAllies - aliveEnemies) >= 3 and aliveAllies >= 3 and enemiesAtBase == 0 then
+        local roshKill = (GetRoshanKillTime and GetRoshanKillTime()) or 0
+        local roshAlive = (roshKill == 0) or ((now - roshKill) >= 660)
+        if now >= 960 and roshAlive and (not hasAegis) and enemyTowers >= 3 then
+            postFightCall = "roshan"
+        else
+            postFightCall = "push"
+        end
+    end
 
     st = {
         updatedAt           = now,
@@ -188,6 +201,7 @@ function MS.GetState(team, forceRefresh)
         canSiegeHighGround  = canSiegeHighGround,
         enemyUltsDown       = enemyUlts.down,
         enemyUltsReady      = enemyUlts.ready,
+        postFightCall       = postFightCall,
         rallyLane           = pickBestRallyLane(team),
     }
     teamStates[team] = st
@@ -207,6 +221,14 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
     -- Never push lanes while our own base is under siege!
     if st.posture == "DEFEND_BASE" and st.enemiesAtBase >= 2 then
         return math.min(d, 0.12)
+    end
+
+    -- Unified Post-Fight 5-Man Push Call: all 5 push rallyLane together when enemies are wiped!
+    if st.postFightCall == "push" and lane == st.rallyLane then
+        return math.min(0.92, math.max(d + 0.18, 0.84))
+    elseif st.postFightCall == "roshan" then
+        -- Don't split-push while team is rallying Roshan!
+        d = math.min(d, 0.45)
     end
 
     -- Check if pushing this lane is a High-Ground (Tier 3) siege

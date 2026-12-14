@@ -8431,6 +8431,10 @@ function AbilityUsageThink()
 	local abInterval = inCombat and 0.04 or (bot.frameProcessTime * (1 + Customize.ThinkLess))
 	if DotaTime() > 30 and (DotaTime() - bot.lastAbilityFrameProcessTime < abInterval) and bot.isBear == nil then return end
 	bot.lastAbilityFrameProcessTime = DotaTime()
+	if ImmortalOpt and ImmortalOpt.TryCancelWhiffOrPumpFake and not J.IsNoAbilityIllution(bot) then
+		local okPF, didPF = pcall(ImmortalOpt.TryCancelWhiffOrPumpFake, bot)
+		if okPF and didPF then return end
+	end
 	if ImmortalCombos ~= nil and not J.IsNoAbilityIllution(bot) then
 		local okCombo, usedCombo = pcall(ImmortalCombos.Think, bot)
 		if okCombo and usedCombo then return end

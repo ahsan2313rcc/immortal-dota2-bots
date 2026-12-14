@@ -1532,6 +1532,162 @@ local didLowMana = CO.OptimizeCombatAndFarmSpells(linaFarm)
 assertTrue(not didLowMana, "CombatOptimizer conserves farming spell mana when below 52%")
 end
 
+--------------------------------------------------------------------------------
+-- 23. Status/Anim/Blink Intel, Pump-Faking, Pre-Fall Tower Defense & Slot Swap
+--------------------------------------------------------------------------------
+do
+section("23. Status/Anim/Blink Intel, Pump-Faking, Pre-Fall Defense & Slot Swap")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local CO = require(GetScriptDirectory() .. "/ImmortalAI/combat_optimizer")
+local SV = require(GetScriptDirectory() .. "/ImmortalAI/survival")
+local TD = require(GetScriptDirectory() .. "/ImmortalAI/tower_defense")
+local AI = require(GetScriptDirectory() .. "/ImmortalAI/adaptive_items")
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local H  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+EI.ResetForTest(); CO.ResetForTest(); AI.ResetForTest(); MS.ResetForTest(); H.ResetCacheForTest()
+
+-- 1. Enemy status modifier (BKB active) marks BKB on 90s CD EVEN when GetCooldownTimeRemaining returns 0!
+Mock.world.gameTime = 1800; Mock.world.dotaTime = 1800
+local myHero = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, hp = 1800, maxHp = 1800, loc = Vector(0, 0, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_black_king_bar", isItem = true, cooldownReady = true }) },
+})
+local allyInBH = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, hp = 900, maxHp = 1200, loc = Vector(300, 0, 128),
+    modifiers = { { name = "modifier_enigma_black_hole_pull", rem = 3.5 } },
+})
+local ePaBkb = Mock.NewUnit({
+    name = "npc_dota_hero_phantom_assassin", team = TEAM_DIRE, pid = 5, hp = 1500, maxHp = 1600,
+    loc = Vector(500, 0, 128), canBeSeen = true,
+    items = { [0] = Mock.NewAbility({ name = "item_black_king_bar", isItem = true, cooldownReady = true, cdRemaining = 0 }) },
+    modifiers = { { name = "modifier_black_king_bar_immune", rem = 6.0 } },
+})
+Mock.world.currentBot = myHero
+Mock.world.heroes = { myHero, allyInBH, ePaBkb }
+Mock.world.creeps = {}
+Mock.world.towers = {}
+EI.Update(TEAM_RADIANT, true)
+local paProf = EI.GetEnemyProfile(ePaBkb, TEAM_RADIANT)
+assertTrue(paProf.hasBKB and (not paProf.hasBKBReady) and paProf.bkbCdRemaining >= 80,
+    "EnemyIntel detects BKB on 90s CD from status modifier even when Valve hides GetCooldownTimeRemaining")
+
+-- 2. Ally debuff scan marks fogged Enigma's Black Hole on 180s CD!
+local bhCd = EI.GetAbilityCooldownRemaining("npc_dota_hero_enigma", "enigma_black_hole", TEAM_RADIANT)
+assertTrue(bhCd >= 170, "EnemyIntel detects fogged Enigma Black Hole CD from ally debuff modifier")
+
+-- 3. Position-jump Blink detection (>550u jump in 0.3s) marks AM Blink on CD!
+local eAM = Mock.NewUnit({
+    name = "npc_dota_hero_antimage", team = TEAM_DIRE, pid = 6, hp = 1400, maxHp = 1500,
+    loc = Vector(200, 200, 128), canBeSeen = true,
+    abilities = { Mock.NewAbility({ name = "antimage_blink", level = 4, cooldownReady = true, cdRemaining = 0 }) },
+})
+Mock.world.heroes = { myHero, eAM }
+H.ResetCacheForTest()
+EI.Update(TEAM_RADIANT, true)
+eAM._loc = Vector(1100, 200, 128) -- 900u blink jump!
+Mock.world.gameTime = 1800.3; Mock.world.dotaTime = 1800.3
+H.ResetCacheForTest()
+EI.Update(TEAM_RADIANT, true)
+local amJumpProf = EI.GetEnemyProfile(eAM, TEAM_RADIANT)
+assertTrue(not amJumpProf.hasEscapeReady and amJumpProf.escapeCdRemaining >= 6,
+    "EnemyIntel detects Anti-Mage Blink via sudden 900u position jump")
+
+-- 4. Enemy cast animation wind-up triggers reactive BKB in survival.lua BEFORE stun lands!
+EI.ResetForTest()
+Mock.world.gameTime = 1810; Mock.world.dotaTime = 1810
+local windLion = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 7, hp = 1000, maxHp = 1000,
+    loc = Vector(450, 0, 128), canBeSeen = true,
+    activeAbility = Mock.NewAbility({ name = "lion_impale", level = 4, castRange = 650 }),
+})
+windLion._casting = true
+myHero._hp = 1500 -- Healthy! Normally wouldn't panic BKB, but Lion is mid-castpoint of Earth Spike!
+Mock.world.heroes = { myHero, windLion }
+EI.Update(TEAM_RADIANT, true)
+local usedWindBkb, windAct = SV.TryClutchSave(myHero)
+assertTrue(usedWindBkb and windAct == "clutch_bkb",
+    "Survival pops reactive BKB when visible enemy begins cast animation wind-up")
+
+-- 5. Anti-Whiff Cast-Cancel: Magnus mid-cast of RP with 0 enemies in range cancels to save 120s CD!
+local magnus = Mock.NewUnit({
+    name = "npc_dota_hero_magnataur", team = TEAM_RADIANT, pid = 2, hp = 1800, maxHp = 2000, loc = Vector(0, 0, 128),
+    activeAbility = Mock.NewAbility({ name = "magnataur_reverse_polarity", level = 2, isUltimate = true }),
+})
+magnus._casting = true
+local farTarget = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, loc = Vector(1200, 0, 128), canBeSeen = true })
+Mock.world.currentBot = magnus
+Mock.world.heroes = { magnus, farTarget }
+local didWhiff, whiffKind = CO.TryCancelWhiffOrPumpFake(magnus)
+assertTrue(didWhiff and whiffKind == "anti_whiff_magnataur_reverse_polarity",
+    "CombatOptimizer cancels Magnus RP mid-castpoint when targets blink out of AoE (anti-whiff)")
+
+-- 6. Intentional Offensive Pump-Fake: Magnus baits enemy BKB once, then commits real RP on 2nd cast!
+EI.ResetForTest(); CO.ResetForTest()
+Mock.world.gameTime = 1820; Mock.world.dotaTime = 1820
+local bkbCarrier = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_DIRE, pid = 5, hp = 2000, maxHp = 2000,
+    loc = Vector(300, 0, 128), canBeSeen = true,
+    items = { [0] = Mock.NewAbility({ name = "item_black_king_bar", isItem = true, cooldownReady = true }) },
+})
+Mock.world.heroes = { magnus, bkbCarrier }
+EI.Update(TEAM_RADIANT, true)
+local didFake1, fakeKind1 = CO.TryCancelWhiffOrPumpFake(magnus)
+assertTrue(didFake1 and fakeKind1 == "pump_fake_magnataur_reverse_polarity",
+    "CombatOptimizer intentionally pump-fakes Magnus RP once to bait enemy ready BKB")
+local didFake2 = CO.TryCancelWhiffOrPumpFake(magnus)
+assertTrue(not didFake2, "CombatOptimizer does NOT loop pump-fakes (commits real RP on follow-up cast)")
+
+-- 7. Lane Ranged-Creep Spell Secure during BOT_MODE_LANING!
+local midLina = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, hp = 680, maxHp = 700, mp = 400, maxMp = 500,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_LANING,
+    abilities = {
+        Mock.NewAbility({ name = "lina_dragon_slave", level = 2, damage = 170, castRange = 800, behavior = DOTA_ABILITY_BEHAVIOR_POINT }),
+    },
+})
+local laneOpp = Mock.NewUnit({ name = "npc_dota_hero_puck", team = TEAM_DIRE, pid = 6, hp = 600, maxHp = 650, loc = Vector(450, 0, 128), canBeSeen = true })
+local rangedCreep = Mock.NewUnit({ name = "npc_dota_creep_badguys_ranged", team = TEAM_DIRE, isHero = false, hp = 110, maxHp = 300, loc = Vector(400, 0, 128) })
+Mock.world.currentBot = midLina
+Mock.world.heroes = { midLina, laneOpp }
+Mock.world.creeps = { rangedCreep }
+local didSec, secKind = CO.OptimizeCombatAndFarmSpells(midLina)
+assertTrue(didSec and secKind == "lane_secure_ranged_lina_dragon_slave",
+    "CombatOptimizer secures contested lane ranged creep with Dragon Slave")
+
+-- 8. Pre-Fall Tower Defense Engagement: initiates BEFORE Tier 3 falls when matched/ahead!
+local radT3 = Mock.NewUnit({
+    name = "dota_goodguys_tower3_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2000, maxHp = 2500, loc = Vector(-4600, -4100, 256),
+})
+Mock.world.towers = { [TEAM_RADIANT] = { [TOWER_MID_3] = radT3 } }
+local defMars = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, hp = 1800, maxHp = 2000, loc = Vector(-4800, -4200, 256) })
+local defLina = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, hp = 1200, maxHp = 1300, loc = Vector(-4850, -4250, 256) })
+local siegeEn = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, hp = 1200, maxHp = 1300, loc = Vector(-3900, -3500, 256), canBeSeen = true })
+Mock.world.currentBot = defMars
+Mock.world.heroes = { defMars, defLina, siegeEn }
+Mock.world.creeps = {}
+MS.ResetForTest(); EI.ResetForTest()
+local tdD, tdP = TD.EvaluateDefense(defMars, LANE_MID, 0.3)
+assertTrue(tdD >= 0.90 and tdP ~= nil, "TowerDefense raises urgent desire (>=0.90) when enemy hits T3")
+local didEngage = TD.ExecuteDefense(defMars, LANE_MID, tdP)
+assertTrue(didEngage and defMars:GetTarget() == siegeEn,
+    "TowerDefense decisively initiates onto T3 pusher BEFORE the tower falls")
+
+-- 9. Adaptive Item Slot Replacement (replaces luxury Daedalus instead of bloating past 6 slots!)
+AI.ResetForTest(); EI.ResetForTest()
+Mock.world.gameTime = 1000; Mock.world.dotaTime = 1000
+local slotCarry = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, loc = Vector(0, 0, 128) })
+slotCarry.purchaseListInReverseOrder = { "item_daedalus", "item_satanic", "item_black_king_bar", "item_power_treads" }
+local ePA2 = Mock.NewUnit({ name = "npc_dota_hero_phantom_assassin", team = TEAM_DIRE, pid = 5, canBeSeen = true })
+Mock.world.currentBot = slotCarry
+Mock.world.heroes = { slotCarry, ePA2 }
+EI.Update(TEAM_RADIANT, true)
+local swapPick = AI.AdaptPurchaseList(slotCarry, 1, true)
+assertTrue(swapPick ~= nil and swapPick.item == "item_monkey_king_bar" and swapPick.replaced == "item_daedalus",
+    "AdaptiveItems swaps out luxury Daedalus when injecting MKB so 6-slot build never overflows")
+assertEq(#slotCarry.purchaseListInReverseOrder, 4, "AdaptiveItems preserves exact 4-item remaining queue length via slot swap")
+end
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

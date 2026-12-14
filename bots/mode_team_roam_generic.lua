@@ -332,11 +332,42 @@ function Think()
 		return
 	end
 
-	-- ImmortalAI Decisive Out-of-Position Punish & Coordinated Teamfight Focus-Fire
+	-- ImmortalAI Decisive Out-of-Position Punish, CanBeAttacked Guard & Orb-Walking / Kiting
 	if immortalFightPlan ~= nil and immortalFightPlan.action == "focus_attack"
-		and J.Utils.IsValidUnit(immortalFightPlan.target) and immortalFightPlan.target:IsAlive() then
+		and J.Utils.IsValidUnit(immortalFightPlan.target)
+		and immortalFightPlan.target:IsAlive()
+		and X.CanBeAttacked(immortalFightPlan.target) then
 		targetUnit = immortalFightPlan.target
 		bot:SetTarget(targetUnit)
+
+		-- True Orb-Walking / Attack-Animation Canceling between auto-attacks!
+		local nowT = DotaTime()
+		local lastAtk = (bot.GetLastAttackTime and bot:GetLastAttackTime()) or 0
+		local atkPt   = (bot.GetAttackPoint and bot:GetAttackPoint()) or 0.35
+		local secPerA = (bot.GetSecondsPerAttack and bot:GetSecondsPerAttack()) or 1.0
+		local sinceA  = nowT - lastAtk
+		local inBackswing = (sinceA > atkPt + 0.03) and (sinceA < secPerA * 0.84)
+
+		if inBackswing then
+			local atkRange = bot:GetAttackRange() or 150
+			local bLoc = bot:GetLocation()
+			local tLoc = targetUnit:GetLocation()
+			local distT = GetUnitToUnitDistance(bot, targetUnit)
+
+			-- Ranged hero kiting back from close melee diver between attacks
+			if atkRange >= 420 and (targetUnit:GetAttackRange() or 150) <= 300 and distT < 340 and J.GetHP(bot) < 0.78 then
+				local kiteLoc = J.AdjustLocationWithOffsetTowardsFountain(bLoc, 260)
+				bot:Action_MoveToLocation(kiteLoc)
+				return
+			-- Melee / short-range hero stepping ahead of fleeing target during backswing
+			elseif atkRange < 350 and distT > math.max(110, atkRange - 20) and distT < 600 then
+				local enemyFnt = J.GetEnemyFountain()
+				local stepLoc = J.Site.GetXUnitsTowardsLocation(targetUnit, enemyFnt, 140)
+				bot:Action_MoveToLocation(stepLoc)
+				return
+			end
+		end
+
 		bot:Action_AttackUnit(targetUnit, false)
 		return
 	end

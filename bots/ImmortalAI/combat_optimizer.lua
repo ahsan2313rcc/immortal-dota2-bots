@@ -153,8 +153,111 @@ local function isLinkensActive(u)
     return (p and p.hasLinkensReady) or u:HasModifier("modifier_item_sphere_target")
 end
 
+local function getNow()
+    if DotaTime then return DotaTime() end
+    if GameTime then return GameTime() end
+    return 0
+end
+
 --------------------------------------------------------------------------------
--- 2. Offensive & Teamfight Item Usage Optimizer (called in ItemUsageThink)
+-- 1b. Pump-Faking & Anti-Whiff Cast-Point Canceling (Action_ClearActions)
+--------------------------------------------------------------------------------
+local ANTI_WHIFF_SPELLS = {
+    magnataur_reverse_polarity = { range = 430,  pumpFake = true },
+    tidehunter_ravage          = { range = 1200, pumpFake = false },
+    enigma_black_hole          = { range = 700,  pumpFake = false },
+    faceless_void_chronosphere = { range = 1050, pumpFake = false },
+    mars_arena_of_blood        = { range = 950,  pumpFake = false },
+    earthshaker_fissure        = { range = 1400, pumpFake = true },
+    lina_light_strike_array    = { range = 875,  pumpFake = true },
+    leshrac_split_earth        = { range = 825,  pumpFake = true },
+    jakiro_ice_path            = { range = 1350, pumpFake = true },
+    kunkka_torrent             = { range = 1500, pumpFake = true },
+    pudge_meat_hook            = { range = 1350, pumpFake = true },
+    mars_spear                 = { range = 1350, pumpFake = true },
+    nevermore_requiem          = { range = 950,  pumpFake = true },
+    bex_howling_mass           = { range = 900,  pumpFake = true },
+    bex_cosmic_horrors         = { range = 950,  pumpFake = true },
+}
+
+local BKB_BEFORE_CHANNEL_ULTS = {
+    "enigma_black_hole", "crystal_maiden_freezing_field", "witch_doctor_death_ward",
+    "shadow_shaman_shackles", "sandking_epicenter", "bane_fiends_grip",
+    "bex_howling_mass", "bex_shriek",
+}
+
+local lastPumpFake = {} -- [botKey..":"..abName] = timestamp
+
+function CO.ResetForTest()
+    lastPumpFake = {}
+end
+
+function CO.TryCancelWhiffOrPumpFake(bot)
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return false, nil end
+    if bot:IsChanneling() or U.IsHardDisabled(bot) then return false, nil end
+
+    local isCasting = (bot.IsCastingAbility and bot:IsCastingAbility())
+        or (bot.IsUsingAbility and bot:IsUsingAbility())
+    if not isCasting then return false, nil end
+
+    local ab = bot.GetCurrentActiveAbility and bot:GetCurrentActiveAbility() or nil
+    if not ab or not ab.GetName then return false, nil end
+    local abName = ab:GetName()
+    local spec = ANTI_WHIFF_SPELLS[abName]
+    if not spec then return false, nil end
+
+    local team = bot:GetTeam()
+    local bLoc = bot:GetLocation()
+    local enemies = bot:GetNearbyHeroes(math.min(1600, spec.range + 150), true, BOT_MODE_NONE) or {}
+
+    local validTargets = 0
+    local hasDisabledOrLow = false
+    local hasDodgeReadyEnemy = false
+
+    for i = 1, #enemies do
+        local e = enemies[i]
+        if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsInvulnerableOrProtected(e) then
+            local d = U.Dist2D(bLoc, e:GetLocation())
+            if d <= spec.range + 100 then
+                validTargets = validTargets + 1
+                if U.IsDisabled(e) or U.GetHealthPct(e) < 0.35 then
+                    hasDisabledOrLow = true
+                end
+                local prof = EI.GetEnemyProfile(e, team)
+                if prof.known and (prof.hasBKBReady or prof.hasEscapeReady) then
+                    hasDodgeReadyEnemy = true
+                end
+            end
+        end
+    end
+
+    -- Rule A: Anti-Whiff Cancel — EVERY enemy blinked out / went invulnerable / died mid-cast!
+    if validTargets == 0 then
+        if bot.Action_ClearActions then
+            bot:Action_ClearActions(true)
+            return true, "anti_whiff_" .. abName
+        end
+    end
+
+    -- Rule B: Intentional Offensive Pump-Fake (bait enemy BKB / Phase Shift / Manta / Rage!)
+    -- Never cancels a guaranteed follow-up on a stunned/low-HP enemy; max once per 14s per spell!
+    if spec.pumpFake and hasDodgeReadyEnemy and (not hasDisabledOrLow) and U.GetHealthPct(bot) >= 0.45 then
+        local now = getNow()
+        local bKey = tostring((bot.GetPlayerID and bot:GetPlayerID()) or bot:GetUnitName()) .. ":" .. abName
+        if (now - (lastPumpFake[bKey] or -999)) >= 14.0 then
+            lastPumpFake[bKey] = now
+            if bot.Action_ClearActions then
+                bot:Action_ClearActions(true)
+                return true, "pump_fake_" .. abName
+            end
+        end
+    end
+
+    return false, nil
+end
+
+--------------------------------------------------------------------------------
+-- 2. Offensive, BKB-Before-Channel & Farming Item Usage Optimizer (ItemUsageThink)
 --------------------------------------------------------------------------------
 function CO.OptimizeCombatItems(bot)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return false, nil end
@@ -166,13 +269,19 @@ function CO.OptimizeCombatItems(bot)
     local bLoc = bot:GetLocation()
     local enemies = bot:GetNearbyHeroes(1300, true, BOT_MODE_NONE) or {}
     local allies  = bot:GetNearbyHeroes(1250, false, BOT_MODE_NONE) or {}
+    local mode    = (bot.GetActiveMode and bot:GetActiveMode()) or 0
+    local isFarmOrPush = (mode == BOT_MODE_FARM)
+        or (mode == BOT_MODE_PUSH_TOWER_TOP)
+        or (mode == BOT_MODE_PUSH_TOWER_MID)
+        or (mode == BOT_MODE_PUSH_TOWER_BOT)
 
     -- A. FARMING OPTIMIZATION (when 0 enemy heroes nearby):
-    --    Hand of Midas on highest-XP creep + Phase Boots while running between camps
+    --    Midas on highest-XP creep + Soul Ring + Manta farming + Clarity + Power Treads INT
     if #enemies == 0 then
+        local creeps = bot:GetNearbyCreeps(850, true) or {}
+
         local midas = U.FindActiveItem(bot, "item_hand_of_midas")
-        if midas then
-            local creeps = bot:GetNearbyCreeps(750, true) or {}
+        if midas and #creeps >= 1 then
             local bestCreep, bestScore = nil, -1
             for i = 1, #creeps do
                 local c = creeps[i]
@@ -191,10 +300,62 @@ function CO.OptimizeCombatItems(bot)
                 return true, "farm_midas"
             end
         end
+
+        if isFarmOrPush then
+            -- Soul Ring for free farming mana when healthy
+            local soulRing = U.FindActiveItem(bot, "item_soul_ring")
+            if soulRing and U.GetHealthPct(bot) >= 0.68 and U.GetManaPct(bot) < 0.72 and #creeps >= 2 then
+                bot:Action_UseAbility(soulRing)
+                return true, "farm_soul_ring"
+            end
+
+            -- Manta illusions accelerate wave & ancient clearing when completely safe
+            local manta = U.FindActiveItem(bot, "item_manta")
+            if manta and #creeps >= 3 and U.GetManaPct(bot) >= 0.40 then
+                bot:Action_UseAbility(manta)
+                return true, "farm_manta"
+            end
+
+            -- Clarity while jungling safely at low mana
+            local clarity = U.FindActiveItem(bot, "item_clarity")
+            if clarity and U.GetManaPct(bot) < 0.48
+                and not bot:HasModifier("modifier_clarity_potion")
+                and ((bot.TimeSinceDamagedByAnyHero and bot:TimeSinceDamagedByAnyHero()) or 99) > 5.0 then
+                bot:Action_UseAbilityOnEntity(clarity, bot)
+                return true, "farm_clarity"
+            end
+
+            -- Power Treads smart switch to INT while safely farming with <65% mana (if API supported)
+            local treads = U.FindActiveItem(bot, "item_power_treads")
+            if treads and treads.GetPowerTreadsStat and U.GetManaPct(bot) < 0.65 then
+                local okStat, stat = pcall(treads.GetPowerTreadsStat, treads)
+                if okStat and stat ~= nil and ATTRIBUTE_INTELLECT ~= nil and stat ~= ATTRIBUTE_INTELLECT then
+                    bot:Action_UseAbility(treads)
+                    return true, "farm_treads_int"
+                end
+            end
+        end
         return false, nil
     end
 
     -- B. TEAMFIGHT / SKIRMISH OFFENSIVE & AURA ITEMS (#enemies >= 1)
+
+    -- 0. BKB-Before-Channel: Pop BKB before channeling Black Hole / Freezing Field / Death Ward / Bex!
+    if not bot:IsMagicImmune() and #enemies >= 2 then
+        local bkb = U.FindActiveItem(bot, "item_black_king_bar")
+        if bkb then
+            local threat = EI.GetThreatAt(team, bLoc, 1100)
+            if (threat.readyDisables or 0) >= 1 then
+                for i = 1, #BKB_BEFORE_CHANNEL_ULTS do
+                    local chUlt = bot:GetAbilityByName(BKB_BEFORE_CHANNEL_ULTS[i])
+                    if chUlt and chUlt:IsFullyCastable() then
+                        bot:Action_UseAbility(bkb)
+                        return true, "combat_bkb_before_channel"
+                    end
+                end
+            end
+        end
+    end
 
     -- 1. Instant Hard Lockdown (Hex / Abyssal): Channelers first, then BKB/escape-ready cores!
     local hex     = U.FindActiveItem(bot, "item_sheepstick")
@@ -499,6 +660,60 @@ function CO.OptimizeCombatAndFarmSpells(bot)
                                 elseif spec.kind == "unit" then
                                     bot:Action_UseAbilityOnEntity(ab, bestCreep)
                                     return true, "farm_spell_" .. abName
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- C. LANE RANGED-CREEP SPELL SECURE (zero movement hijack!)
+    --    During laning, secure contested ranged creeps when an enemy hero is in deny range!
+    if mode == BOT_MODE_LANING and #enemies >= 1 and U.GetManaPct(bot) >= 0.45 and bot.GetAbilityInSlot then
+        local laneCreeps = bot:GetNearbyLaneCreeps(950, true) or {}
+        local contestedRanged = nil
+        for i = 1, #laneCreeps do
+            local c = laneCreeps[i]
+            if U.IsValidEnemy(c) and string.find(c:GetUnitName() or "", "ranged") and U.GetHealthPct(c) <= 0.42 then
+                for ei = 1, #enemies do
+                    if U.IsValidEnemy(enemies[ei]) and U.Dist2D(enemies[ei]:GetLocation(), c:GetLocation()) <= 640 then
+                        contestedRanged = c
+                        break
+                    end
+                end
+                if contestedRanged then break end
+            end
+        end
+
+        if contestedRanged then
+            local cLoc = contestedRanged:GetLocation()
+            local cHp  = contestedRanged:GetHealth() or 999
+            for s = 0, 5 do
+                local ab = bot:GetAbilityInSlot(s)
+                if ab and ab:IsFullyCastable() and not ab:IsPassive() and not ab:IsHidden() then
+                    local abName = ab:GetName()
+                    if KILL_SECURE_SPELLS[abName] then
+                        local rawDmg = (ab.GetAbilityDamage and ab:GetAbilityDamage()) or 0
+                        if rawDmg < 60 and ab.GetSpecialValueInt then
+                            rawDmg = math.max(rawDmg, ab:GetSpecialValueInt("damage") or 0)
+                        end
+                        local castRange = (ab.GetCastRange and ab:GetCastRange()) or 600
+                        if castRange <= 0 then castRange = 450 end
+                        if rawDmg >= 75 and U.Dist2D(bLoc, cLoc) <= castRange then
+                            local effDmg = rawDmg * 0.90
+                            if cHp > 0 and cHp <= effDmg then
+                                local beh = (ab.GetBehavior and ab:GetBehavior()) or 0
+                                if hasFlag(beh, DOTA_ABILITY_BEHAVIOR_UNIT_TARGET) then
+                                    bot:Action_UseAbilityOnEntity(ab, contestedRanged)
+                                    return true, "lane_secure_ranged_" .. abName
+                                elseif hasFlag(beh, DOTA_ABILITY_BEHAVIOR_POINT) then
+                                    bot:Action_UseAbilityOnLocation(ab, cLoc)
+                                    return true, "lane_secure_ranged_" .. abName
+                                elseif hasFlag(beh, DOTA_ABILITY_BEHAVIOR_NO_TARGET) and U.Dist2D(bLoc, cLoc) <= 450 then
+                                    bot:Action_UseAbility(ab)
+                                    return true, "lane_secure_ranged_" .. abName
                                 end
                             end
                         end

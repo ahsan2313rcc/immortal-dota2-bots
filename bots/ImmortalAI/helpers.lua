@@ -355,4 +355,28 @@ function H.StickyDesire(bot, modeKey, desire, minCommitSec)
     return desire
 end
 
+--------------------------------------------------------------------------------
+-- Per-Frame Shared Unit List Cache (eliminates redundant GetUnitList calls!)
+--------------------------------------------------------------------------------
+local unitListCache = {} -- [cacheKey] = { bucket = int, list = table }
+
+function H.ResetCacheForTest()
+    unitListCache = {}
+end
+
+function H.GetCachedUnitList(listType)
+    if not GetUnitList or not listType then return {} end
+    local now = (DotaTime and DotaTime()) or (GameTime and GameTime()) or 0
+    local bucket = math.floor(now * 10) -- 0.10s quantization
+    local team = (GetTeam and GetTeam()) or 2
+    local key = tostring(team) .. ":" .. tostring(listType)
+    local entry = unitListCache[key]
+    if entry and entry.bucket == bucket then
+        return entry.list
+    end
+    local list = GetUnitList(listType) or {}
+    unitListCache[key] = { bucket = bucket, list = list }
+    return list
+end
+
 return H

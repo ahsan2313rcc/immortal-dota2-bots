@@ -106,15 +106,15 @@ function TD.EvaluateDefense(bot, lane, baseDesire)
 
     -- 2. ALL-HANDS HIGH-GROUND / BASE DEFENSE (Tier 3, Barracks, Ancient)
     if tier >= 3 and (eNear >= 1 or cNear >= 4) then
-        local desire = 0.86
+        local desire = (eNear >= 1) and 0.92 or 0.84
         if tier == 4 and eNear >= 1 then desire = 0.98
-        elseif eNear >= 2 then desire = 0.94 end
+        elseif eNear >= 2 then desire = 0.95 end
 
         -- Auto-TP ONLY when enemy HEROES are actively hitting Ancient (>=1) or T3/Rax (>=2),
-        -- we are genuinely far away (>=3400u), and fewer than 3 allies are already defending!
+        -- we are genuinely far away (>=3200u), and fewer than 3 allies are already defending!
         local urgentHeroSiege = (tier == 4 and eNear >= 1) or (tier == 3 and eNear >= 2)
         local tp = U.GetTPScroll(bot)
-        if urgentHeroSiege and tp and distToStruct >= 3400 and aNear < 3 and U.GetHealthPct(bot) >= 0.55 then
+        if urgentHeroSiege and tp and distToStruct >= 3200 and aNear < 3 and U.GetHealthPct(bot) >= 0.55 then
             local tpLoc = U.PointTowards(sLoc, U.GetTeamFountain(team), 320)
             return desire, {
                 kind   = "tp_defend",
@@ -137,9 +137,10 @@ function TD.EvaluateDefense(bot, lane, baseDesire)
         }
     end
 
-    -- 3. Active Tier 1 / Tier 2 defense boost so bots actually defend towers instead of ignoring them!
-    if eNear >= 1 and distToStruct <= 3200 then
-        return math.max(baseDesire or 0, 0.80), {
+    -- 3. Active Tier 1 / Tier 2 defense boost so bots decisively defend BEFORE the tower falls!
+    if eNear >= 1 and distToStruct <= 3800 then
+        local defendDesire = (st.posture == "DOMINATING" or (aNear + 1) >= eNear) and 0.88 or 0.82
+        return math.max(baseDesire or 0, defendDesire), {
             kind   = "tower_defend",
             struct = struct,
             tier   = tier,
@@ -154,8 +155,9 @@ end
 
 --------------------------------------------------------------------------------
 -- Public API: Execute Smart Tower & High-Ground Defense Micro
--- Handles urgent TP-defend & smart Glyph, then returns false so OHA's battle-tested
--- Defend.DefendThink() actively clears waves, casts spells, and fights pushers!
+-- Decisively engages & initiates on enemy pushers BEFORE the tower falls when
+-- ahead or matched in numbers (fixes OHA's passive behind-T3 wait!), clears
+-- siege/lane creeps attacking the tower, and times Glyph cleanly.
 --------------------------------------------------------------------------------
 function TD.ExecuteDefense(bot, lane, plan)
     if not U.IsValidUnit(bot) or not plan then return false end
@@ -171,9 +173,11 @@ function TD.ExecuteDefense(bot, lane, plan)
 
     local struct = plan.struct
     if not U.IsValidUnit(struct) then return false end
+    local team = bot:GetTeam()
+    local st = MS.GetState(team)
 
     -- 2. Smart Glyph: protect Tier 2 / Tier 3 / Barracks / Ancient actively taking hero damage!
-    if plan.tier >= 2 and U.GetHealthPct(struct) < 0.55 and (plan.eNear >= 1 or plan.cNear >= 3) then
+    if plan.tier >= 2 and U.GetHealthPct(struct) < 0.60 and (plan.eNear >= 1 or plan.cNear >= 3) then
         if GetGlyphCooldown and GetGlyphCooldown() <= 0 then
             if struct.TimeSinceDamagedByAnyHero and struct:TimeSinceDamagedByAnyHero() < 3.0 then
                 bot:ActionImmediate_Glyph()
@@ -181,24 +185,57 @@ function TD.ExecuteDefense(bot, lane, plan)
         end
     end
 
-    -- 3. Focus high-priority enemy pusher in range, or let OHA DefendThink fight & clear waves cleanly!
     local sLoc = struct:GetLocation()
     local bLoc = bot:GetLocation()
-    if U.Dist2D(bLoc, sLoc) <= 1350 then
-        local nearEnemies = bot:GetNearbyHeroes(1300, true, BOT_MODE_NONE) or {}
-        local nearAllies  = bot:GetNearbyHeroes(1450, false, BOT_MODE_NONE) or {}
-        if #nearEnemies >= 1 then
-            local focusTarget = TFC.SelectTeamfightFocus(bot, nearEnemies, nearAllies)
-            if focusTarget and U.Dist2D(bLoc, focusTarget:GetLocation()) <= ((bot:GetAttackRange() or 150) + 450) then
-                bot:SetTarget(focusTarget)
-                bot:Action_AttackUnit(focusTarget, false)
-                return true
+    local distToStruct = U.Dist2D(bLoc, sLoc)
+
+    -- 3. DECISIVE PRE-FALL ENGAGEMENT: Initiate & fight enemies hitting our tower BEFORE it dies!
+    --    Fixes stock OHA's aba_defend.lua bug where bots wait 200u behind T3 until the tower falls!
+    if distToStruct <= 1650 and U.GetHealthPct(bot) >= 0.35 then
+        local nearEnemies = bot:GetNearbyHeroes(1450, true, BOT_MODE_NONE) or {}
+        local nearAllies  = bot:GetNearbyHeroes(1550, false, BOT_MODE_NONE) or {}
+        local allyCnt  = math.max(1, #nearAllies)
+        local enemyCnt = #nearEnemies
+
+        if enemyCnt >= 1 then
+            local canFight = (st.posture == "DOMINATING")
+                or (allyCnt >= enemyCnt)
+                or (plan.tier >= 3 and allyCnt >= 2)
+                or (enemyCnt == 1 and U.GetHealthPct(bot) >= 0.50)
+
+            if canFight then
+                local focusTarget = TFC.SelectTeamfightFocus(bot, nearEnemies, nearAllies)
+                if focusTarget and U.IsValidEnemy(focusTarget)
+                    and U.Dist2D(focusTarget:GetLocation(), sLoc) <= 1450
+                    and U.Dist2D(bLoc, focusTarget:GetLocation()) <= 1350 then
+                    bot:SetTarget(focusTarget)
+                    bot:Action_AttackUnit(focusTarget, false)
+                    return true
+                end
             end
+        end
+
+        -- 4. Clear enemy creeps hitting the tower immediately (protects tower HP & triggers Backdoor!)
+        local enemyCreeps = bot:GetNearbyLaneCreeps(1100, true) or {}
+        local bestCreep, bestScore = nil, -9999
+        for i = 1, #enemyCreeps do
+            local c = enemyCreeps[i]
+            if U.IsValidEnemy(c) and U.Dist2D(c:GetLocation(), sLoc) <= 950 then
+                local sc = 100 - U.Dist2D(bLoc, c:GetLocation()) * 0.05
+                if string.find(c:GetUnitName() or "", "siege") then sc = sc + 90 end
+                if sc > bestScore then
+                    bestScore = sc
+                    bestCreep = c
+                end
+            end
+        end
+        if bestCreep then
+            bot:Action_AttackUnit(bestCreep, true)
+            return true
         end
     end
 
-    -- Hand off movement & waveclear cleanly to OHA's Defend.DefendThink(bot, lane)
-    -- so bots NEVER stand idle behind a tower watching it fall!
+    -- Hand off long-distance movement to OHA's Defend.DefendThink(bot, lane)
     return false
 end
 

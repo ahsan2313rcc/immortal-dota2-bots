@@ -452,6 +452,14 @@ function DE.ScoreCandidate(ctx)
     local HeroPositionMap = ctx.HeroPositionMap or {}
     local Role            = ctx.Role
     local isWeak          = ctx.isWeak or false
+    local OHA_WEAK_OR_BUGGY = {
+        npc_dota_hero_chen = 5.5, npc_dota_hero_visage = 4.5, npc_dota_hero_tinker = 5.0,
+        npc_dota_hero_morphling = 4.5, npc_dota_hero_lone_druid = 5.5, npc_dota_hero_wisp = 5.5,
+        npc_dota_hero_elder_titan = 4.0, npc_dota_hero_dark_willow = 3.5, npc_dota_hero_hoodwink = 3.5,
+        npc_dota_hero_muerta = 3.5, npc_dota_hero_marci = 3.5, npc_dota_hero_primal_beast = 3.5,
+        npc_dota_hero_keeper_of_the_light = 3.5, npc_dota_hero_phoenix = 3.5,
+        npc_dota_hero_pangolier = 3.5, npc_dota_hero_tusk = 3.0,
+    }
     local weakPenalty     = ctx.weakPenalty or 1.0
 
     local breakdown = {
@@ -460,7 +468,7 @@ function DE.ScoreCandidate(ctx)
         lane    = 0,
         comp    = 0,
         roleFit = 0,
-        weak    = 0,
+        weak    = -(OHA_WEAK_OR_BUGGY[cand] or 0),
     }
 
     local candRanged = isRangedHero(cand, Role)

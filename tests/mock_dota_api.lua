@@ -580,9 +580,10 @@ function Mock.NewUnit(opts)
     function u:IsMagicImmune() return self._magicImmune end
     function u:IsInvulnerable() return self._invulnerable end
     function u:IsChanneling() return self._channeling end
-    function u:IsUsingAbility() return false end
-    function u:IsCastingAbility() return false end
+    function u:IsUsingAbility() return self._usingAbility == true end
+    function u:IsCastingAbility() return self._casting == true end
     function u:GetCurrentActiveAbility() return self._activeAbility end
+    function u:Action_ClearActions(stop) logAction("clear_actions", stop) end
     function u:HasBuyback() return self._hasBuyback end
     function u:GetBuybackCooldown() return 0 end
     function u:GetBuybackCost() return self._buybackCost end

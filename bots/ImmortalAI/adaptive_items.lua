@@ -428,6 +428,13 @@ end
 -- 4. Inject Top Counter Item Into bot.purchaseListInReverseOrder Safely
 -- Remember: OHA pops items from the END (#list) of purchaseListInReverseOrder!
 --------------------------------------------------------------------------------
+local REPLACEABLE_LUXURY_ITEMS = setOf({
+    "item_daedalus", "item_butterfly", "item_heart", "item_assault",
+    "item_desolator", "item_mjollnir", "item_bloodthorn", "item_satanic",
+    "item_skadi", "item_monkey_king_bar", "item_radiance", "item_rapier",
+    "item_sange_and_yasha", "item_moon_shard",
+})
+
 function AI.AdaptPurchaseList(bot, posRole, force)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return nil end
     if not bot.purchaseListInReverseOrder or #bot.purchaseListInReverseOrder == 0 then
@@ -465,6 +472,20 @@ function AI.AdaptPurchaseList(bot, posRole, force)
         local pick = recs[i]
         if not st.injected[pick.item] then
             local rev = bot.purchaseListInReverseOrder
+            -- Slot replacement: if >=4 items remain, drop the latest luxury item (closest to index 1)
+            -- so we keep a tight 6-slot build instead of overflowing into backpack/stash!
+            local replacedItem = nil
+            if #rev >= 4 then
+                for ri = 1, #rev - 1 do
+                    local cand = rev[ri]
+                    if REPLACEABLE_LUXURY_ITEMS[cand] and cand ~= pick.item and not st.injected[cand] then
+                        replacedItem = cand
+                        table.remove(rev, ri)
+                        break
+                    end
+                end
+            end
+
             -- Insert near the top of the queue (after boots / 1st item early, or next-up past 15:00)
             local insertIdx = #rev + 1
             if now < 15 * 60 and #rev >= 2 then
@@ -478,6 +499,7 @@ function AI.AdaptPurchaseList(bot, posRole, force)
                 teamReserved[team] = teamReserved[team] or {}
                 teamReserved[team][pick.item] = bKey
             end
+            pick.replaced = replacedItem
             return pick
         end
     end

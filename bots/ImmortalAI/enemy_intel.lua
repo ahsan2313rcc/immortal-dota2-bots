@@ -241,6 +241,7 @@ local store = {}
 
 function EI.ResetForTest()
     store = {}
+    if U.ResetCacheForTest then U.ResetCacheForTest() end
 end
 
 local function getTeamStore(team)
@@ -340,20 +341,143 @@ local function observeAbilityOrItem(rec, ab, now, isItem)
 end
 
 --------------------------------------------------------------------------------
--- 3. Legal Update Pass (ONLY visible enemy heroes)
+-- 2b. Indirect Legal Cast & Cooldown Detection Tables
+--     Works 100% on live Valve servers even when GetCooldownTimeRemaining is hidden!
+--------------------------------------------------------------------------------
+local ENEMY_MODIFIER_TO_ABILITY = {
+    modifier_black_king_bar_immune          = { ab = "item_black_king_bar", cd = 90, isItem = true },
+    modifier_dazzle_shallow_grave           = { ab = "dazzle_shallow_grave", cd = 24 },
+    modifier_oracle_false_promise_timer     = { ab = "oracle_false_promise", cd = 95, isUlt = true },
+    modifier_abaddon_borrowed_time          = { ab = "abaddon_borrowed_time", cd = 60, isUlt = true },
+    modifier_item_aeon_disk_buff            = { ab = "item_aeon_disk", cd = 105, isItem = true },
+    modifier_item_blade_mail_reflect        = { ab = "item_blade_mail", cd = 25, isItem = true },
+    modifier_item_glimmer_cape_fade         = { ab = "item_glimmer_cape", cd = 14, isItem = true },
+    modifier_item_ghost_state               = { ab = "item_ghost", cd = 22, isItem = true },
+    modifier_item_lotus_orb_active          = { ab = "item_lotus_orb", cd = 15, isItem = true },
+    modifier_item_satanic_unholy            = { ab = "item_satanic", cd = 35, isItem = true },
+    modifier_juggernaut_blade_fury          = { ab = "juggernaut_blade_fury", cd = 24 },
+    modifier_life_stealer_rage              = { ab = "life_stealer_rage", cd = 18 },
+    modifier_slark_shadow_dance             = { ab = "slark_shadow_dance", cd = 60, isUlt = true },
+    modifier_weaver_shukuchi                = { ab = "weaver_shukuchi", cd = 8 },
+    modifier_windrunner_windrun             = { ab = "windrunner_windrun", cd = 12 },
+    modifier_puck_phase_shift               = { ab = "puck_phase_shift", cd = 6 },
+    modifier_ursa_enrage                    = { ab = "ursa_enrage", cd = 50, isUlt = true },
+    modifier_troll_warlord_battle_trance    = { ab = "troll_warlord_battle_trance", cd = 80, isUlt = true },
+    modifier_sven_gods_strength             = { ab = "sven_gods_strength", cd = 100, isUlt = true },
+    modifier_alchemist_chemical_rage        = { ab = "alchemist_chemical_rage", cd = 55, isUlt = true },
+    modifier_death_prophet_exorcism         = { ab = "death_prophet_exorcism", cd = 135, isUlt = true },
+    modifier_medusa_stone_gaze              = { ab = "medusa_stone_gaze", cd = 90, isUlt = true },
+    modifier_dragon_knight_dragon_form      = { ab = "dragon_knight_elder_dragon_form", cd = 100, isUlt = true },
+    modifier_bex_engorge                    = { ab = "bex_engorge", cd = 24 },
+    modifier_bex_engorged                   = { ab = "bex_engorge", cd = 24 },
+    modifier_bex_howling_mass               = { ab = "bex_howling_mass", cd = 110, isUlt = true },
+}
+
+-- Debuffs placed ON OUR ALLIES -> legally proves enemy caster just spent their spell/ult!
+local ALLY_DEBUFF_TO_ENEMY_ABILITY = {
+    modifier_enigma_black_hole_pull            = { hero = "npc_dota_hero_enigma",           ab = "enigma_black_hole", cd = 180, isUlt = true },
+    modifier_faceless_void_chronosphere_freeze = { hero = "npc_dota_hero_faceless_void",    ab = "faceless_void_chronosphere", cd = 140, isUlt = true },
+    modifier_legion_commander_duel             = { hero = "npc_dota_hero_legion_commander", ab = "legion_commander_duel", cd = 55, isUlt = true },
+    modifier_doom_bringer_doom                 = { hero = "npc_dota_hero_doom_bringer",     ab = "doom_bringer_doom", cd = 140, isUlt = true },
+    modifier_batrider_flaming_lasso            = { hero = "npc_dota_hero_batrider",         ab = "batrider_flaming_lasso", cd = 95, isUlt = true },
+    modifier_bane_fiends_grip                  = { hero = "npc_dota_hero_bane",             ab = "bane_fiends_grip", cd = 110, isUlt = true },
+    modifier_magnataur_reverse_polarity        = { hero = "npc_dota_hero_magnataur",        ab = "magnataur_reverse_polarity", cd = 120, isUlt = true },
+    modifier_tidehunter_ravage                 = { hero = "npc_dota_hero_tidehunter",       ab = "tidehunter_ravage", cd = 150, isUlt = true },
+    modifier_silencer_global_silence           = { hero = "npc_dota_hero_silencer",         ab = "silencer_global_silence", cd = 130, isUlt = true },
+    modifier_necrolyte_reapers_scythe          = { hero = "npc_dota_hero_necrolyte",        ab = "necrolyte_reapers_scythe", cd = 110, isUlt = true },
+    modifier_winter_wyvern_winters_curse       = { hero = "npc_dota_hero_winter_wyvern",    ab = "winter_wyvern_winters_curse", cd = 85, isUlt = true },
+    modifier_pudge_dismember                   = { hero = "npc_dota_hero_pudge",            ab = "pudge_dismember", cd = 25, isUlt = true },
+    modifier_bex_madness                       = { hero = "npc_dota_hero_bex",              ab = "bex_madness", cd = 95, isUlt = true },
+    modifier_bex_mouth_of_madness              = { hero = "npc_dota_hero_bex",              ab = "bex_mouth_of_madness", cd = 100, isUlt = true },
+}
+
+local HERO_BLINK_SPELL = {
+    npc_dota_hero_antimage       = { ab = "antimage_blink", cd = 8 },
+    npc_dota_hero_queenofpain    = { ab = "queenofpain_blink", cd = 9 },
+    npc_dota_hero_faceless_void  = { ab = "faceless_void_time_walk", cd = 9 },
+    npc_dota_hero_morphling      = { ab = "morphling_waveform", cd = 14 },
+    npc_dota_hero_void_spirit    = { ab = "void_spirit_astral_step", cd = 18 },
+    npc_dota_hero_sand_king      = { ab = "sandking_burrowstrike", cd = 11 },
+    npc_dota_hero_magnataur      = { ab = "magnataur_skewer", cd = 16 },
+    npc_dota_hero_mirana         = { ab = "mirana_leap", cd = 15 },
+}
+
+local CAST_ANIM_ACTIVITIES = {
+    [1510] = true, [1511] = true, [1512] = true, [1513] = true, [1514] = true, [1515] = true,
+}
+if ACTIVITY_CAST_ABILITY_1 then CAST_ANIM_ACTIVITIES[ACTIVITY_CAST_ABILITY_1] = true end
+if ACTIVITY_CAST_ABILITY_2 then CAST_ANIM_ACTIVITIES[ACTIVITY_CAST_ABILITY_2] = true end
+if ACTIVITY_CAST_ABILITY_3 then CAST_ANIM_ACTIVITIES[ACTIVITY_CAST_ABILITY_3] = true end
+if ACTIVITY_CAST_ABILITY_4 then CAST_ANIM_ACTIVITIES[ACTIVITY_CAST_ABILITY_4] = true end
+if ACTIVITY_CAST_ABILITY_5 then CAST_ANIM_ACTIVITIES[ACTIVITY_CAST_ABILITY_5] = true end
+if ACTIVITY_CAST_ABILITY_6 then CAST_ANIM_ACTIVITIES[ACTIVITY_CAST_ABILITY_6] = true end
+
+local function markAbilityOnCooldown(rec, abName, cd, now, isUlt, isItem)
+    if not rec or not abName then return end
+    local entry = rec.abilities[abName]
+    if not entry then
+        entry = {
+            level          = 1,
+            readyAt        = now + cd,
+            maxCd          = cd,
+            castRange      = 600,
+            manaCost       = 100,
+            isUlt          = isUlt == true,
+            isPassive      = false,
+            wasReady       = false,
+            isItem         = isItem == true,
+            lastObservedAt = now,
+        }
+        rec.abilities[abName] = entry
+    else
+        -- Avoid constantly resetting readyAt every frame while a buff persists:
+        -- only push readyAt forward if it was previously ready (or nearly ready).
+        if (entry.readyAt or 0) <= now + 2.0 then
+            entry.readyAt = now + cd
+        end
+        entry.wasReady = false
+        entry.lastObservedAt = now
+    end
+    if isItem then
+        rec.knownItems[abName] = true
+    end
+end
+
+local function findOrCreateByHeroName(ts, heroName, now)
+    for _, rec in pairs(ts.enemies) do
+        if rec.name == heroName then return rec end
+    end
+    local rec = {
+        pid           = nil,
+        name          = heroName,
+        level         = 6,
+        lastSeenAt    = now,
+        lastLoc       = nil,
+        lastMana      = 300,
+        lastMaxMana   = 600,
+        lastManaRegen = 3.0,
+        abilities     = {},
+        knownItems    = {},
+    }
+    ts.enemies[heroName] = rec
+    return rec
+end
+
+--------------------------------------------------------------------------------
+-- 3. Legal Update Pass (Visible Enemies + Status/Mods + Animations + Blink Jumps + Ally Debuffs)
 --------------------------------------------------------------------------------
 function EI.Update(team, forceRefresh)
     team = team or (GetTeam and GetTeam() or 2)
     local ts = getTeamStore(team)
     local now = getNow()
 
-    if not forceRefresh and now >= ts.lastUpdate and (now - ts.lastUpdate) < 0.25 then
+    if not forceRefresh and now >= ts.lastUpdate and (now - ts.lastUpdate) < 0.20 then
         return ts
     end
     ts.lastUpdate = now
 
     if not GetUnitList then return ts end
-    local enemies = GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}
+    local enemies = U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)
 
     for i = 1, #enemies do
         local e = enemies[i]
@@ -377,10 +501,14 @@ function EI.Update(team, forceRefresh)
                     ts.enemies[key] = rec
                 end
 
+                local prevLoc    = rec.lastLoc
+                local prevSeenAt = rec.lastSeenAt
+                local curLoc     = e:GetLocation()
+
                 rec.name          = e:GetUnitName()
                 rec.level         = (e.GetLevel and e:GetLevel()) or rec.level
                 rec.lastSeenAt    = now
-                rec.lastLoc       = e:GetLocation()
+                rec.lastLoc       = curLoc
                 rec.lastMana      = (e.GetMana and e:GetMana()) or rec.lastMana
                 rec.lastMaxMana   = (e.GetMaxMana and e:GetMaxMana()) or rec.lastMaxMana
                 rec.lastManaRegen = (e.GetManaRegen and e:GetManaRegen()) or 3.0
@@ -395,49 +523,18 @@ function EI.Update(team, forceRefresh)
                     end
                 end
 
-                -- Also check currently active cast (captures spells mid-castpoint)
-                if e.GetCurrentActiveAbility then
-                    local act = e:GetCurrentActiveAbility()
-                    if act and act.GetName then
-                        local actName = act:GetName()
-                        if actName and actName ~= "" then
-                            local isUlt = act.IsUltimate and act:IsUltimate() or false
-                            local maxCd = readMaxCooldown(act, actName, isUlt)
-                            local entry = rec.abilities[actName]
-                            if not entry then
-                                entry = {
-                                    level = (act.GetLevel and act:GetLevel()) or 1,
-                                    maxCd = maxCd,
-                                    castRange = (act.GetCastRange and act:GetCastRange()) or 600,
-                                    manaCost = (act.GetManaCost and act:GetManaCost()) or 100,
-                                    isUlt = isUlt,
-                                    isPassive = false,
-                                    isItem = act.IsItem and act:IsItem() or false,
-                                }
-                                rec.abilities[actName] = entry
-                            end
-                            entry.readyAt = math.max(entry.readyAt or now, now + maxCd)
-                            entry.wasReady = false
-                            entry.lastObservedAt = now
-                        end
-                    end
-                end
-
-                -- Scan main inventory slots (0..5) + neutral slot (16)
+                -- Scan main inventory slots (0..5) + backpack (6..8) + neutral (16)
                 if e.GetItemInSlot then
-                    local seenNow = {}
                     for s = 0, 5 do
                         local it = e:GetItemInSlot(s)
                         if it and it.GetName then
                             local itName = it:GetName()
                             if itName and itName ~= "" then
-                                seenNow[itName] = true
                                 rec.knownItems[itName] = true
                                 observeAbilityOrItem(rec, it, now, true)
                             end
                         end
                     end
-                    -- Backpack slots (6..8) still inform knownItems for counter-itemization
                     for s = 6, 8 do
                         local it = e:GetItemInSlot(s)
                         if it and it.GetName then
@@ -455,6 +552,110 @@ function EI.Update(team, forceRefresh)
                             observeAbilityOrItem(rec, neut, now, true)
                         end
                     end
+                end
+
+                -- SIGNAL A: Active Cast & Animation Wind-Up Detection!
+                local isCasting = (e.IsCastingAbility and e:IsCastingAbility())
+                    or (e.IsUsingAbility and e:IsUsingAbility())
+                    or (e.GetAnimActivity and CAST_ANIM_ACTIVITIES[e:GetAnimActivity()])
+                if e.GetCurrentActiveAbility then
+                    local act = e:GetCurrentActiveAbility()
+                    if act and act.GetName then
+                        local actName = act:GetName()
+                        if actName and actName ~= "" then
+                            local isUlt = act.IsUltimate and act:IsUltimate() or false
+                            local maxCd = readMaxCooldown(act, actName, isUlt)
+                            markAbilityOnCooldown(rec, actName, maxCd, now, isUlt, act.IsItem and act:IsItem())
+                            if isCasting or HARD_DISABLES[actName] or TEAMFIGHT_ULTS[actName] then
+                                rec.windingUpUntil = now + 0.55
+                                rec.windingUpSpell = actName
+                            end
+                        end
+                    end
+                elseif isCasting then
+                    rec.windingUpUntil = now + 0.45
+                    rec.windingUpSpell = "unknown_cast"
+                end
+
+                -- SIGNAL B: Status / Buff Modifier Observation (works 100% on live Valve servers!)
+                if e.HasModifier then
+                    for modName, info in pairs(ENEMY_MODIFIER_TO_ABILITY) do
+                        if e:HasModifier(modName) then
+                            markAbilityOnCooldown(rec, info.ab, info.cd, now, info.isUlt, info.isItem)
+                        end
+                    end
+                end
+
+                -- SIGNAL C: Position-Jump Blink / Mobility Detection (>550u jump in <=0.55s!)
+                if prevLoc and curLoc and prevSeenAt and (now - prevSeenAt) > 0.01 and (now - prevSeenAt) <= 0.55 then
+                    local moved = U.Dist2D(prevLoc, curLoc)
+                    local maxWalk = ((e.GetCurrentMovementSpeed and e:GetCurrentMovementSpeed()) or 350) * (now - prevSeenAt) + 180
+                    if moved > math.max(550, maxWalk) then
+                        -- Prefer Blink Dagger if enemy carries one, else hero mobility spell!
+                        if rec.knownItems["item_blink"] then
+                            markAbilityOnCooldown(rec, "item_blink", 15, now, false, true)
+                        elseif rec.knownItems["item_swift_blink"] then
+                            markAbilityOnCooldown(rec, "item_swift_blink", 15, now, false, true)
+                        elseif rec.knownItems["item_overwhelming_blink"] then
+                            markAbilityOnCooldown(rec, "item_overwhelming_blink", 15, now, false, true)
+                        elseif rec.knownItems["item_arcane_blink"] then
+                            markAbilityOnCooldown(rec, "item_arcane_blink", 7, now, false, true)
+                        else
+                            local hBlink = HERO_BLINK_SPELL[rec.name]
+                            if hBlink then
+                                markAbilityOnCooldown(rec, hBlink.ab, hBlink.cd, now, false, false)
+                            end
+                        end
+                    end
+                end
+
+                -- SIGNAL D: Damage-Induced 3s Blink Dagger Mute!
+                if e.TimeSinceDamagedByAnyHero then
+                    local tDmg = e:TimeSinceDamagedByAnyHero() or 99
+                    if tDmg >= 0 and tDmg < 2.8 then
+                        local muteRem = 3.0 - tDmg
+                        for _, bItem in ipairs({ "item_blink", "item_swift_blink", "item_overwhelming_blink", "item_arcane_blink" }) do
+                            if rec.knownItems[bItem] then
+                                local entry = rec.abilities[bItem]
+                                if entry then
+                                    entry.readyAt = math.max(entry.readyAt or now, now + muteRem)
+                                else
+                                    markAbilityOnCooldown(rec, bItem, muteRem, now, false, true)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- SIGNAL E: Ally Debuff Scan (detects enemy ults/lockdowns even if cast from Fog of War!)
+    local allies = U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)
+    for i = 1, #allies do
+        local a = allies[i]
+        if U.IsValidUnit(a) and U.IsRealHero(a) and a.HasModifier then
+            for modName, info in pairs(ALLY_DEBUFF_TO_ENEMY_ABILITY) do
+                if a:HasModifier(modName) then
+                    local rec = findOrCreateByHeroName(ts, info.hero, now)
+                    markAbilityOnCooldown(rec, info.ab, info.cd, now, info.isUlt, info.isItem)
+                end
+            end
+        end
+    end
+
+    -- SIGNAL F: Active Avoidance Zones (Black Hole, Chrono, Static Storm, Macropyre, Ice Path)
+    if GetAvoidanceZones then
+        local zones = GetAvoidanceZones() or {}
+        for i = 1, #zones do
+            local z = zones[i]
+            if z and z.ability and z.caster and z.caster.GetTeam and z.caster:GetTeam() ~= team then
+                local abName = z.ability
+                local hName = z.caster.GetUnitName and z.caster:GetUnitName() or nil
+                if hName and abName then
+                    local rec = findOrCreateByHeroName(ts, hName, now)
+                    local cd = DEFAULT_COOLDOWNS[abName] or 30
+                    markAbilityOnCooldown(rec, abName, cd, now, TEAMFIGHT_ULTS[abName] == true, false)
                 end
             end
         end
@@ -531,6 +732,8 @@ function EI.GetEnemyProfile(enemyOrKey, team)
         hasLinkensReady             = false,
         hasAeonReady                = false,
         hasBladeMailReady           = false,
+        isWindingUpSpell            = false,
+        windingUpSpell              = nil,
         keySpellsDownCount          = 0,
         threatScore                 = 25,
         knownItems                  = {},
@@ -546,6 +749,10 @@ function EI.GetEnemyProfile(enemyOrKey, team)
     profile.level      = rec.level or 1
     profile.knownItems = rec.knownItems
     profile.lastSeenAt = rec.lastSeenAt or -999
+    if rec.windingUpUntil and rec.windingUpUntil >= now then
+        profile.isWindingUpSpell = true
+        profile.windingUpSpell   = rec.windingUpSpell
+    end
 
     local estMana = estimateManaNow(rec, now)
     local threat = 15 + math.min(25, (rec.level or 1) * 1.0)
@@ -753,6 +960,7 @@ function EI.GetThreatAt(team, loc, radius)
     local readyBkbPiercing = 0
     local readyTeamfightUlts = 0
     local readySilences = 0
+    local windingUpDisables = 0
     local maxDisableRange = 0
     local enemyCount = 0
 
@@ -779,6 +987,9 @@ function EI.GetThreatAt(team, loc, radius)
                 if p.hasSilenceReady then
                     readySilences = readySilences + 1
                 end
+                if p.isWindingUpSpell then
+                    windingUpDisables = windingUpDisables + 1
+                end
             end
         end
     end
@@ -790,6 +1001,7 @@ function EI.GetThreatAt(team, loc, radius)
         readyBkbPiercing   = readyBkbPiercing,
         readyTeamfightUlts = readyTeamfightUlts,
         readySilences      = readySilences,
+        windingUpDisables  = windingUpDisables,
         maxDisableRange    = maxDisableRange,
     }
 end

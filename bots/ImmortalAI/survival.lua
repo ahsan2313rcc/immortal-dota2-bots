@@ -276,14 +276,15 @@ function SV.TryClutchSave(bot)
         end
     end
 
-    -- 3. Reactive BKB vs ready enemy disables / incoming projectile / lethal burst
+    -- 3. Reactive BKB vs enemy cast animation wind-up / ready disables / incoming projectile / lethal burst
     if not bot:IsMagicImmune() then
         local bkb = U.FindActiveItem(bot, "item_black_king_bar")
         if bkb then
+            local windupDanger  = ((threat.windingUpDisables or 0) >= 1) and (#enemies >= 1)
             local disableDanger = (threat.readyDisables >= 1)
                 and (urgency.needsSave or isRetreating or threat.enemyCount >= 2 or hasProj)
-            local lethalDanger = urgency.urgentSave and (#enemies >= 1)
-            if disableDanger or lethalDanger then
+            local lethalDanger  = urgency.urgentSave and (#enemies >= 1)
+            if windupDanger or disableDanger or lethalDanger then
                 bot:Action_UseAbility(bkb)
                 return true, "clutch_bkb"
             end
