@@ -547,6 +547,140 @@ Mock.world.currentBot = dazzle
 assertTrue(HC.Think(dazzle), "Dazzle proactively saves carry from Reaper's Scythe")
 assertEq(dazzle._actions[1].a, "dazzle_shallow_grave", "Dazzle casts Shallow Grave on endangered carry")
 
+--------------------------------------------------------------------------------
+-- 8. Macro Strategy: Playing From Advantage vs Playing From Behind
+--------------------------------------------------------------------------------
+section("8. Macro Strategy (Playing From Advantage vs From Behind)")
+
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+MS.ResetForTest()
+
+Mock.world.ancients[TEAM_RADIANT] = Mock.NewUnit({ name = "dota_goodguys_fort", team = TEAM_RADIANT, isHero = false, loc = Vector(-5800, -5300, 256), hp = 4500, maxHp = 4500 })
+Mock.world.ancients[TEAM_DIRE]    = Mock.NewUnit({ name = "dota_badguys_fort",  team = TEAM_DIRE,    isHero = false, loc = Vector( 5700,  5200, 256), hp = 4500, maxHp = 4500 })
+Mock.world.towers[TEAM_RADIANT] = {
+    [TOWER_TOP_1] = Mock.NewUnit({ name = "dota_goodguys_tower1_top", team = TEAM_RADIANT, isHero = false, isTower = true, loc = Vector(-6200, 1800, 128), hp = 1800, maxHp = 1800 }),
+    [TOWER_MID_1] = Mock.NewUnit({ name = "dota_goodguys_tower1_mid", team = TEAM_RADIANT, isHero = false, isTower = true, loc = Vector(-1500, -1400, 128), hp = 1800, maxHp = 1800 }),
+    [TOWER_BOT_1] = Mock.NewUnit({ name = "dota_goodguys_tower1_bot", team = TEAM_RADIANT, isHero = false, isTower = true, loc = Vector( 4900, -6100, 128), hp = 1800, maxHp = 1800 }),
+    [TOWER_MID_2] = Mock.NewUnit({ name = "dota_goodguys_tower2_mid", team = TEAM_RADIANT, isHero = false, isTower = true, loc = Vector(-3500, -2800, 128), hp = 2500, maxHp = 2500 }),
+    [TOWER_MID_3] = Mock.NewUnit({ name = "dota_goodguys_tower3_mid", team = TEAM_RADIANT, isHero = false, isTower = true, loc = Vector(-4600, -4100, 256), hp = 2500, maxHp = 2500 }),
+}
+Mock.world.towers[TEAM_DIRE] = {
+    [TOWER_TOP_1] = Mock.NewUnit({ name = "dota_badguys_tower1_top", team = TEAM_DIRE, isHero = false, isTower = true, loc = Vector(-4700, 6000, 128), hp = 1800, maxHp = 1800 }),
+    [TOWER_MID_1] = Mock.NewUnit({ name = "dota_badguys_tower1_mid", team = TEAM_DIRE, isHero = false, isTower = true, loc = Vector( 1000,  700, 128), hp = 1800, maxHp = 1800 }),
+    [TOWER_BOT_1] = Mock.NewUnit({ name = "dota_badguys_tower1_bot", team = TEAM_DIRE, isHero = false, isTower = true, loc = Vector( 6200, -1700, 128), hp = 1800, maxHp = 1800 }),
+    [TOWER_MID_2] = Mock.NewUnit({ name = "dota_badguys_tower2_mid", team = TEAM_DIRE, isHero = false, isTower = true, loc = Vector( 2500,  2100, 128), hp = 2500, maxHp = 2500 }),
+    [TOWER_MID_3] = Mock.NewUnit({ name = "dota_badguys_tower3_mid", team = TEAM_DIRE, isHero = false, isTower = true, loc = Vector( 4200,  3700, 256), hp = 2500, maxHp = 2500 }),
+}
+
+-- 8A: Playing From Advantage (Aegis + extra alive heroes -> DOMINATING, presses rally lane!)
+local aegisCarry = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 18,
+    loc = Vector(0, 0, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_aegis", isItem = true }) },
+})
+Mock.world.heroes = { aegisCarry }
+Mock.world.gameTime = 1600
+local stAhead = MS.GetState(TEAM_RADIANT, true)
+assertEq(stAhead.posture, "DOMINATING", "MacroStrategy detects DOMINATING posture with Aegis lead")
+local boostedPush = MS.AdjustPushDesire(aegisCarry, stAhead.rallyLane, 0.55)
+assertTrue(boostedPush > 0.65, "Playing From Advantage boosts push desire on rally lane")
+
+-- 8B: Playing From Behind (2+ enemies at our Ancient -> DEFEND_BASE, suppresses lane pushing!)
+MS.ResetForTest()
+local radAncient = GetAncient(TEAM_RADIANT)
+local baseLoc = radAncient:GetLocation()
+local eSiege1 = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, loc = Vector(baseLoc.x + 800, baseLoc.y + 800, 128) })
+local eSiege2 = Mock.NewUnit({ name = "npc_dota_hero_axe",    team = TEAM_DIRE, pid = 6, loc = Vector(baseLoc.x + 700, baseLoc.y + 900, 128) })
+local defHero = Mock.NewUnit({ name = "npc_dota_hero_lina",   team = TEAM_RADIANT, pid = 1, loc = Vector(0, 0, 128) })
+Mock.world.heroes = { defHero, eSiege1, eSiege2 }
+Mock.world.gameTime = 1700
+local stBehind = MS.GetState(TEAM_RADIANT, true)
+assertEq(stBehind.posture, "DEFEND_BASE", "MacroStrategy switches to DEFEND_BASE when 2+ enemies threaten base")
+local suppressedPush = MS.AdjustPushDesire(defHero, LANE_TOP, 0.75)
+assertTrue(suppressedPush <= 0.15, "DEFEND_BASE suppresses lane pushing to bring team home")
+
+--------------------------------------------------------------------------------
+-- 9. Smart Hero Chasing & 5v5 Teamfight Focus Engine
+--------------------------------------------------------------------------------
+section("9. Smart Hero Chasing & 5v5 Teamfight Focus")
+
+local TFC = require(GetScriptDirectory() .. "/ImmortalAI/teamfight_and_chase")
+TFC.ResetForTest()
+MS.ResetForTest()
+
+-- 9A: Anti-Overchase Brake near Enemy Fountain
+local chaser = Mock.NewUnit({ name = "npc_dota_hero_ursa", team = TEAM_RADIANT, pid = 0, loc = Vector(5800, 5600, 128) })
+local fountainRunner = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 6, loc = Vector(6500, 6100, 384), hp = 200, maxHp = 1200 })
+Mock.world.heroes = { chaser, fountainRunner }
+Mock.world.gameTime = 1800
+local fChase = TFC.EvaluateChase(chaser, fountainRunner)
+assertEq(fChase.action, "abort", "Anti-overchase brake stops chasing into enemy fountain")
+
+-- 9B: Intercept-Angle Chase on killable open-field enemy
+local openRunner = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 6, loc = Vector(200, 200, 128), hp = 250, maxHp = 1200 })
+chaser._loc = Vector(-150, -150, 128)
+Mock.world.heroes = { chaser, openRunner }
+local okChase = TFC.EvaluateChase(chaser, openRunner)
+assertEq(okChase.action, "chase", "Smart chase commits to killable open-field enemy")
+assertTrue(okChase.moveLoc.x > openRunner._loc.x and okChase.moveLoc.y > openRunner._loc.y,
+    "Smart chase cuts off retreat angle toward enemy fountain")
+
+-- 9C: 5v5 Teamfight Focus avoids Blade Mail / Shallow Grave / Tank and focuses backline Oracle!
+TFC.ResetForTest()
+local carry = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_RADIANT, pid = 0, loc = Vector(0, 0, 128), hp = 900, maxHp = 1500, attackRange = 800 })
+local bmTank = Mock.NewUnit({
+    name = "npc_dota_hero_bristleback", team = TEAM_DIRE, pid = 7, loc = Vector(300, 0, 128),
+    modifiers = {{ name = "modifier_item_blade_mail_reflect", rem = 3.0 }},
+})
+local graved = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_DIRE, pid = 5, loc = Vector(350, 50, 128), hp = 50, maxHp = 2000,
+    modifiers = {{ name = "modifier_dazzle_shallow_grave", rem = 3.0 }},
+})
+local backOracle = Mock.NewUnit({ name = "npc_dota_hero_oracle", team = TEAM_DIRE, pid = 9, loc = Vector(650, 0, 128), hp = 700, maxHp = 1100 })
+Mock.world.heroes = { carry, bmTank, graved, backOracle }
+local focus = TFC.SelectTeamfightFocus(carry, { bmTank, graved, backOracle }, { carry })
+assertEq(focus, backOracle, "5v5 Teamfight Focus skips Blade Mail Bristle & Graved Sven to focus backline Oracle")
+
+--------------------------------------------------------------------------------
+-- 10. Coordinated Tower & High-Ground Defense (tower_defense.lua)
+--------------------------------------------------------------------------------
+section("10. Coordinated Tower & High-Ground Defense")
+
+local TD = require(GetScriptDirectory() .. "/ImmortalAI/tower_defense")
+MS.ResetForTest()
+
+-- 10A: Smart Give-Up on doomed <25% HP Tier 1 tower with 3+ enemies and 0 defenders nearby!
+local radT1Mid = GetTower(TEAM_RADIANT, TOWER_MID_1)
+local t1Loc = radT1Mid:GetLocation()
+radT1Mid._hp = 200; radT1Mid._maxHp = 1800
+local farBot = Mock.NewUnit({ name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0, loc = Vector(-5000, -5000, 128) })
+local p1 = Mock.NewUnit({ name = "npc_dota_hero_lina",   team = TEAM_DIRE, pid = 5, loc = Vector(t1Loc.x + 200, t1Loc.y + 200, 128) })
+local p2 = Mock.NewUnit({ name = "npc_dota_hero_axe",    team = TEAM_DIRE, pid = 6, loc = Vector(t1Loc.x + 250, t1Loc.y + 150, 128) })
+local p3 = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 7, loc = Vector(t1Loc.x + 300, t1Loc.y + 250, 128) })
+Mock.world.heroes = { farBot, p1, p2, p3 }
+local giveUpDesire, giveUpPlan = TD.EvaluateDefense(farBot, LANE_MID, 0.75)
+assertTrue(giveUpDesire <= 0.10 and giveUpPlan ~= nil and giveUpPlan.kind == "give_up_t1",
+    "TowerDefense abandons doomed <25% HP Tier 1 with 3 enemies instead of chain-feeding 1v3")
+
+-- 10B: All-Hands High-Ground Defense + Auto-TP when Tier 3 is threatened!
+radT1Mid._alive = false
+local radT2Mid = GetTower(TEAM_RADIANT, TOWER_MID_2); radT2Mid._alive = false
+local radT3Mid = GetTower(TEAM_RADIANT, TOWER_MID_3); radT3Mid._alive = true; radT3Mid._hp = 2000; radT3Mid._maxHp = 2500
+local t3Loc = radT3Mid:GetLocation()
+local tpDefBot = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1,
+    loc = Vector(2000, 2000, 128), hp = 1200, maxHp = 1200,
+    items = { [15] = Mock.NewAbility({ name = "item_tpscroll", isItem = true }) },
+})
+p1._loc = Vector(t3Loc.x + 300, t3Loc.y + 300, 128)
+p2._loc = Vector(t3Loc.x + 350, t3Loc.y + 250, 128)
+Mock.world.heroes = { tpDefBot, p1, p2 }
+local hgDesire, hgPlan = TD.EvaluateDefense(tpDefBot, LANE_MID, 0.50)
+assertTrue(hgDesire >= 0.90 and hgPlan ~= nil and hgPlan.kind == "tp_defend",
+    "TowerDefense triggers All-Hands High-Ground Auto-TP when 2+ enemies siege Tier 3")
+assertTrue(TD.ExecuteDefense(tpDefBot, LANE_MID, hgPlan) and tpDefBot._actions[1].a == "item_tpscroll",
+    "TowerDefense executes TP scroll behind Tier 3 tower")
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

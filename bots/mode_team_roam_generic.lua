@@ -11,6 +11,9 @@ local J = require(GetScriptDirectory()..'/FunLib/jmz_func')
 local Item = require(GetScriptDirectory()..'/FunLib/aba_item')
 local Roles = require(GetScriptDirectory()..'/FunLib/aba_role')
 local AttackSpecialUnit = dofile(GetScriptDirectory()..'/FunLib/aba_special_units')
+local okTFC, TFC = pcall(require, GetScriptDirectory()..'/ImmortalAI/teamfight_and_chase')
+if not okTFC then TFC = nil end
+local immortalFightPlan = nil
 
 local X = {}
 local team = GetTeam()
@@ -197,6 +200,19 @@ function GetDesireHelper()
         end
     end
 
+    -- ImmortalAI Smart Teamfight Focus, Disengage-When-Behind & Intercept Chasing
+    immortalFightPlan = nil
+    if TFC and TFC.EvaluateTeamfight then
+        local okF, plan = pcall(TFC.EvaluateTeamfight, bot)
+        if okF and plan and plan.action ~= "none" and plan.action ~= "abort" then
+            immortalFightPlan = plan
+            if plan.target then
+                SetStickyTarget(plan.target)
+            end
+            return plan.desire or 0.78
+        end
+    end
+
     return 0.0
 end
 
@@ -287,6 +303,7 @@ function OnEnd()
     towerTime = 0
     towerCreepMode = false
     PickedItem = nil
+    immortalFightPlan = nil
 end
 
 -- ==============================
@@ -304,6 +321,26 @@ function Think()
 		return
 	end
 
+	-- ImmortalAI Teamfight Focus, Backline Spacing, Intercept Chasing & Anti-Overchase
+	if immortalFightPlan ~= nil then
+		if (immortalFightPlan.action == "disengage" or immortalFightPlan.action == "reposition")
+		and immortalFightPlan.moveLoc then
+			bot:Action_MoveToLocation(immortalFightPlan.moveLoc)
+			return
+		elseif immortalFightPlan.action == "chase" and J.Utils.IsValidUnit(immortalFightPlan.target) then
+			local atkRange = bot:GetAttackRange() or 150
+			if GetUnitToUnitDistance(bot, immortalFightPlan.target) > atkRange + 40 and immortalFightPlan.moveLoc then
+				bot:Action_MoveToLocation(immortalFightPlan.moveLoc)
+			else
+				bot:Action_AttackUnit(immortalFightPlan.target, false)
+			end
+			return
+		elseif immortalFightPlan.action == "focus_attack" and J.Utils.IsValidUnit(immortalFightPlan.target) then
+			bot:Action_AttackUnit(immortalFightPlan.target, false)
+			return
+		end
+	end
+
 	-- Leash & validity guard to prevent pacing back and forth
 	if targetUnit ~= nil then
 		if (not J.Utils.IsValidUnit(targetUnit))
@@ -312,6 +349,11 @@ function Think()
 		or (bot:GetActiveMode() == BOT_MODE_LANING and GetUnitToUnitDistance(bot, targetUnit) > bot:GetAttackRange() + 250)
 		then
 			targetUnit = nil
+		elseif TFC and TFC.EvaluateChase and targetUnit:IsHero() then
+			local okC, cPlan = pcall(TFC.EvaluateChase, bot, targetUnit)
+			if okC and cPlan and cPlan.action == "abort" then
+				targetUnit = nil
+			end
 		end
 	end
 

@@ -32,7 +32,19 @@
    - **Cross-Hero Synergies**: Grimstroke Soulbind → 2-for-1 Lion/Lina/Doom/Bane/Lich/Necro ultimates; Legion Commander Duel → Skywrath/Invoker/AA/Snapfire/Zeus burst; cross-hero banish/sleep wake-ups (Kunkka Torrent+Ship, Mirana Arrow, Pudge Hook, Lina, Leshrac, Jakiro, Bex); Chrono/RP/Black Hole AoE sync.
    - **Reactive Counter-Combos**: BKB-piercing channel interrupts (Silencer, Beastmaster, Bane, Venge, Wyvern, Warlock, Axe, Pudge, Abyssal), Axe Culling Blade anti-save execute through Shallow Grave/False Promise, proactive saves (Dazzle, Oracle, Abaddon, SD Disruption, Omni, Venge Swap, WW Cold Embrace), AA anti-heal Ice Blast, Viper break, SD Purge/Nullifier buff-strip, Lotus Orb, Force Staff trap rescues, and self-dodges.
 
-7. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
+7. **Macro Strategy Brain — Playing From Advantage vs Behind (`bots/ImmortalAI/macro_strategy.lua`)**
+   - Dynamically switches between **`DOMINATING`**, **`EVEN`**, **`BEHIND`**, and **`DEFEND_BASE`** using live tower score, level/networth edge, alive hero counts, and Aegis control.
+   - **From Ahead**: Presses the unified rally lane after won fights while refusing to throw leads diving Tier 3 without Aegis or ≥ 2 enemy deaths.
+   - **From Behind**: Suppresses reckless dark-map pushes when ≥ 3 enemies are missing, executes safe opposite-lane split-pushes when the enemy deathball shows across the map, and refuses bad open-field fights.
+
+8. **Smart Chasing & 5v5 Teamfight Focus (`bots/ImmortalAI/teamfight_and_chase.lua`)**
+   - **Anti-Overchase Brakes**: Stops chasing into enemy fountain, deep enemy towers, or fog bait when behind/outnumbered; cuts off retreat angles toward enemy fountain when a kill is secured.
+   - **Shared 5v5 Focus-Fire**: Coordinates all 5 teammates onto high-value channelers and squishy backliners (Oracle, Dazzle, Sniper, Lina, Bex) while automatically skipping Shallow Graved, Borrowed Time, Blade Mail, Cold Embrace, and Aeon Disk targets.
+
+9. **Coordinated Tower & High-Ground Defense (`bots/ImmortalAI/tower_defense.lua`)**
+   - Abandons doomed `< 25%` HP Tier 1 towers instead of chain-feeding 1v3, triggers all-hands **Auto-TP** for Tier 3 / Barracks / Ancient sieges, holds **behind Tier 3 on High Ground** (never walking down the ramp), clears siege/lane creeps first to activate Backdoor Protection, and times Glyph cleanly.
+
+10. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
    - All bots appear with **`.Immortal`** names (e.g., `Yatoro.Immortal`, `Collapse.Immortal`) so you immediately know ImmortalAI is active in your lobby.
 
 ---
