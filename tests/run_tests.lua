@@ -1410,6 +1410,128 @@ local gDirCooldown = FS.GetSmokeDirective(sAlly1)
 assertTrue(not gDirCooldown.active, "Smoke respects 75s cooldown and never loops aimless gathering")
 end
 
+--------------------------------------------------------------------------------
+-- 22. Combat & Farming Execution Optimizer (combat_optimizer.lua)
+--------------------------------------------------------------------------------
+do
+section("22. Combat & Farming Execution Optimizer")
+local CO = require(GetScriptDirectory() .. "/ImmortalAI/combat_optimizer")
+local CC = require(GetScriptDirectory() .. "/ImmortalAI/combo_coordinator")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+CC.ResetForTest(); EI.ResetForTest()
+
+Mock.world.gameTime = 1600; Mock.world.dotaTime = 1600
+
+-- 1. Zero-overlap Hex on channeling Enigma (second ally does NOT overlap Hex!)
+local hex1 = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 3, hp = 1100, maxHp = 1100, loc = Vector(0, 0, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_sheepstick", isItem = true, cooldownReady = true }) },
+})
+local hex2 = Mock.NewUnit({
+    name = "npc_dota_hero_shadow_shaman", team = TEAM_RADIANT, pid = 4, hp = 1100, maxHp = 1100, loc = Vector(100, 0, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_sheepstick", isItem = true, cooldownReady = true }) },
+})
+local chanEnigma = Mock.NewUnit({
+    name = "npc_dota_hero_enigma", team = TEAM_DIRE, pid = 5, hp = 1200, maxHp = 1400, loc = Vector(450, 0, 128),
+    canBeSeen = true, channeling = true,
+    activeAbility = Mock.NewAbility({ name = "enigma_black_hole", isUltimate = true }),
+})
+Mock.world.currentBot = hex1
+Mock.world.heroes = { hex1, hex2, chanEnigma }
+Mock.world.creeps = {}
+local didHex, hexKind = CO.OptimizeCombatItems(hex1)
+assertTrue(didHex and hexKind == "combat_hex", "CombatOptimizer instantly Hexes channeling Enigma")
+-- Once Enigma stops channeling (now hexed for 2.8s in CC ledger), ally2 does NOT overlap Hex!
+chanEnigma._channeling = false
+local didHex2 = CO.OptimizeCombatItems(hex2)
+assertTrue(not didHex2, "CombatOptimizer respects CC ledger so ally never double-Hexes same target")
+
+-- 2. Nullifier instantly strips enemy Ghost Scepter!
+local nullCarry = Mock.NewUnit({
+    name = "npc_dota_hero_phantom_assassin", team = TEAM_RADIANT, pid = 0, hp = 1800, maxHp = 1800, loc = Vector(0, 0, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_nullifier", isItem = true, cooldownReady = true }) },
+})
+local ghostNecro = Mock.NewUnit({
+    name = "npc_dota_hero_necrolyte", team = TEAM_DIRE, pid = 6, hp = 1000, maxHp = 1600, loc = Vector(500, 0, 128),
+    canBeSeen = true, modifiers = { { name = "modifier_item_ghost_state", rem = 3.5 } },
+})
+Mock.world.currentBot = nullCarry
+Mock.world.heroes = { nullCarry, ghostNecro }
+local didNull, nullKind = CO.OptimizeCombatItems(nullCarry)
+assertTrue(didNull and nullKind == "combat_nullifier", "CombatOptimizer fires Nullifier on Ghost Scepter enemy")
+
+-- 3. Spirit Vessel shuts down Huskar healing!
+local vesHero = Mock.NewUnit({
+    name = "npc_dota_hero_earth_spirit", team = TEAM_RADIANT, pid = 3, hp = 1400, maxHp = 1400, loc = Vector(0, 0, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_spirit_vessel", isItem = true, charges = 3, cooldownReady = true }) },
+})
+local eHusk = Mock.NewUnit({
+    name = "npc_dota_hero_huskar", team = TEAM_DIRE, pid = 7, hp = 1300, maxHp = 1800, loc = Vector(500, 0, 128), canBeSeen = true,
+})
+Mock.world.currentBot = vesHero
+Mock.world.heroes = { vesHero, eHusk }
+local didVes, vesKind = CO.OptimizeCombatItems(vesHero)
+assertTrue(didVes and vesKind == "combat_spirit_vessel", "CombatOptimizer casts Spirit Vessel on Huskar")
+
+-- 4. Refresher Orb triggers immediately after Black Hole is spent in active 2+ enemy fight!
+local refEnigma = Mock.NewUnit({
+    name = "npc_dota_hero_enigma", team = TEAM_RADIANT, pid = 2, hp = 1500, maxHp = 1800, mp = 900, maxMp = 1200, loc = Vector(0, 0, 128),
+    abilities = { Mock.NewAbility({ name = "enigma_black_hole", level = 3, isUltimate = true, cooldownReady = false, cdRemaining = 155 }) },
+    items = { [0] = Mock.NewAbility({ name = "item_refresher", isItem = true, cooldownReady = true }) },
+})
+local fEn1 = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_DIRE, pid = 5, loc = Vector(400, 0, 128), canBeSeen = true })
+local fEn2 = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 6, loc = Vector(450, 100, 128), canBeSeen = true })
+Mock.world.currentBot = refEnigma
+Mock.world.heroes = { refEnigma, fEn1, fEn2 }
+local didRef, refKind = CO.OptimizeCombatItems(refEnigma)
+assertTrue(didRef and refKind == "combat_refresher", "CombatOptimizer pops Refresher Orb after spending Black Hole in fight")
+
+-- 5. Hand of Midas picks highest-XP creep when farming safely (0 enemies)!
+local midasCore = Mock.NewUnit({
+    name = "npc_dota_hero_alchemist", team = TEAM_RADIANT, pid = 0, hp = 1600, maxHp = 1600, loc = Vector(0, 0, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_hand_of_midas", isItem = true, cooldownReady = true }) },
+})
+local smallC = Mock.NewUnit({ name = "npc_dota_neutral_kobold", team = TEAM_NEUTRAL, isHero = false, level = 2, maxHp = 300, loc = Vector(200, 0, 128) })
+local bigC   = Mock.NewUnit({ name = "npc_dota_neutral_satyr_hellcaller", team = TEAM_NEUTRAL, isHero = false, level = 6, maxHp = 1100, loc = Vector(300, 0, 128) })
+Mock.world.currentBot = midasCore
+Mock.world.heroes = { midasCore }
+Mock.world.creeps = { smallC, bigC }
+local didMid, midKind = CO.OptimizeCombatItems(midasCore)
+assertTrue(didMid and midKind == "farm_midas", "CombatOptimizer uses Hand of Midas on highest-XP neutral creep")
+
+-- 6. Universal kill-secure nuke & fast AoE farming spell!
+local linaFarm = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, hp = 1100, maxHp = 1100, mp = 700, maxMp = 900,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_FARM,
+    abilities = {
+        Mock.NewAbility({
+            name = "lina_dragon_slave", level = 4, damage = 340, castRange = 800,
+            behavior = DOTA_ABILITY_BEHAVIOR_POINT, cooldownReady = true,
+        }),
+    },
+})
+-- 6a. Kill-secure on 180 HP enemy hero
+local lowEn = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 8, hp = 180, maxHp = 1100, loc = Vector(600, 0, 128), canBeSeen = true })
+Mock.world.currentBot = linaFarm
+Mock.world.heroes = { linaFarm, lowEn }
+local didKS, ksKind = CO.OptimizeCombatAndFarmSpells(linaFarm)
+assertTrue(didKS and ksKind == "kill_secure_lina_dragon_slave", "CombatOptimizer fires universal kill-secure nuke on lethal low-HP enemy")
+
+-- 6b. Fast AoE farming spell on 3 clustered creeps when 0 enemies nearby and mana >= 52%
+local fc1 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, hp = 450, loc = Vector(400, 0, 128) })
+local fc2 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, hp = 450, loc = Vector(440, 40, 128) })
+local fc3 = Mock.NewUnit({ name = "npc_dota_creep_badguys_ranged", team = TEAM_DIRE, isHero = false, hp = 300, loc = Vector(460, -30, 128) })
+Mock.world.heroes = { linaFarm }
+Mock.world.creeps = { fc1, fc2, fc3 }
+local didFarmSp, farmSpKind = CO.OptimizeCombatAndFarmSpells(linaFarm)
+assertTrue(didFarmSp and farmSpKind == "farm_spell_lina_dragon_slave", "CombatOptimizer accelerates farming with AoE spell on 3+ clustered creeps")
+
+-- 6c. Conserves mana when below 52% mana!
+linaFarm._mp = 300
+local didLowMana = CO.OptimizeCombatAndFarmSpells(linaFarm)
+assertTrue(not didLowMana, "CombatOptimizer conserves farming spell mana when below 52%")
+end
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

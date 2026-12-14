@@ -562,7 +562,9 @@ function Think()
 		nEffectiveRange = InnerFire:GetSpecialValueInt('radius')
 	end
 
-	hLaneCreepList = bot:GetNearbyLaneCreeps(900, true) -- always refresh to avoid stale data
+	local nNearEnemiesForWave = bot:GetNearbyHeroes(1300, true, BOT_MODE_NONE) or {}
+	local nLaneScanRadius = (#nNearEnemiesForWave == 0) and 1350 or 900
+	hLaneCreepList = bot:GetNearbyLaneCreeps(nLaneScanRadius, true) -- always refresh to avoid stale data
 	if hLaneCreepList ~= nil and #hLaneCreepList > 0 and J.IsValid(hLaneCreepList[1]) then
 		local farmTarget = J.Site.GetFarmLaneTarget(hLaneCreepList);
 		local nSearchRange = bot:GetAttackRange() + 180
@@ -715,7 +717,14 @@ function Think()
 					farmState = FARM_STATE_NONE;
 					J.Role['availableCampTable'], preferedCamp = J.Site.UpdateAvailableCamp(bot, preferedCamp, J.Role['availableCampTable']);
 					availableCamp = J.Role['availableCampTable'];	
-					preferedCamp  = J.Site.GetClosestNeutralSpwan(bot, availableCamp);
+					local nextCamp = nil
+					if ImmortalFarm and ImmortalFarm.SelectBestFarmCamp and availableCamp and #availableCamp > 0 then
+						local okNC, pickedNC = pcall(ImmortalFarm.SelectBestFarmCamp, bot, availableCamp)
+						if okNC and pickedNC and not J.Site.IsCampDangerous(bot, pickedNC) then
+							nextCamp = pickedNC
+						end
+					end
+					preferedCamp = nextCamp or J.Site.GetClosestNeutralSpwan(bot, availableCamp);
 
 
 					local farmTarget = J.Site.FindFarmNeutralTarget(neutralCreeps)
@@ -724,6 +733,13 @@ function Think()
 						bot:SetTarget(farmTarget);
 						bot:Action_AttackUnit(farmTarget, true);
 						return;
+					end
+					if preferedCamp ~= nil and preferedCamp.cattr and preferedCamp.cattr.location then
+						local nextLoc = preferedCamp.cattr.location
+						if X.CouldBlink(bot, nextLoc) then return end
+						if X.CouldBlade(bot, nextLoc) then return end
+						bot:Action_MoveToLocation(nextLoc)
+						return
 					end
 			else
 			
@@ -735,7 +751,19 @@ function Think()
 					return;
 				end
 				
-				if cDist > 200 then bot:Action_MoveToLocation(targetFarmLoc) return end
+				if cDist > 200 then
+					-- Fix OHA dead-code bug: use Blink / AM Blink / QoP Blink / Tree-Cut / Phase Boots when traveling between camps!
+					if cDist > 580 and X.CouldBlink(bot, targetFarmLoc) then return end
+					if cDist > 260 and X.CouldBlade(bot, targetFarmLoc) then return end
+					if cDist > 480 then
+						local phase = J.IsItemAvailable("item_phase_boots")
+						if phase and phase:IsFullyCastable() then
+							bot:Action_UseAbility(phase)
+						end
+					end
+					bot:Action_MoveToLocation(targetFarmLoc)
+					return
+				end
 			end
 		end			
 	end
@@ -810,7 +838,10 @@ function X.CouldBlink(bot,nLocation)
 	
 	
 	local maxBlinkDist = 1199;
-	local blink = J.IsItemAvailable("item_blink");
+	local blink = J.IsItemAvailable("item_blink")
+		or J.IsItemAvailable("item_swift_blink")
+		or J.IsItemAvailable("item_overwhelming_blink")
+		or J.IsItemAvailable("item_arcane_blink");
 	
 	if botName == "npc_dota_hero_antimage"
 	then
@@ -822,6 +853,15 @@ function X.CouldBlink(bot,nLocation)
 	then
 		blink = bot:GetAbilityByName( "queenofpain_blink" );
 		maxBlinkDist = J.GetProperCastRange(false, bot, blink:GetCastRange())
+	end
+
+	-- Weaver Shukuchi between camps when mana is healthy (>=50%) and 0 enemies nearby
+	if botName == "npc_dota_hero_weaver" and J.GetMP(bot) >= 0.50 then
+		local shukuchi = bot:GetAbilityByName("weaver_shukuchi")
+		if shukuchi and shukuchi:IsFullyCastable() and GetUnitToLocationDistance(bot, nLocation) > 550 then
+			bot:Action_UseAbility(shukuchi)
+			return false
+		end
 	end
 	
 	if blink ~= nil 

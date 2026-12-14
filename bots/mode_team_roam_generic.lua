@@ -160,6 +160,23 @@ function GetDesireHelper()
         return RemapValClamped(J.GetHP(bot), 0.3, 1, BOT_ACTION_DESIRE_VERYHIGH, BOT_ACTION_DESIRE_NONE)
     end
 
+    -- ImmortalAI Decisive Out-of-Position Punish & Coordinated 5v5 Focus-Fire
+    -- Runs before generic CarryFindTarget/SupportFindTarget so all teammates burst the SAME
+    -- high-value target (channelers, BKB-down cores, backline saves) and skip Grave/BladeMail/Aeon!
+    -- Preserves clean laning CS early unless enemy is outnumbered!
+    immortalFightPlan = nil
+    local bAllowFocusOverride = (not J.IsInLaningPhase()) or (#nearbyAllies >= #nearbyEnemies + 1)
+    if bAllowFocusOverride and J.GetHP(bot) >= 0.35 and #nearbyEnemies >= 1 and TFC and TFC.EvaluateTeamfight then
+        local okF, plan = pcall(TFC.EvaluateTeamfight, bot)
+        if okF and plan and plan.action == "focus_attack" and plan.target then
+            immortalFightPlan = plan
+            targetUnit = plan.target
+            SetStickyTarget(plan.target)
+            bot:SetTarget(plan.target)
+            return RemapValClamped(J.GetHP(bot), 0.15, 0.55, BOT_MODE_DESIRE_NONE, plan.desire or 0.84)
+        end
+    end
+
     if not J.IsFarming(bot) and not J.IsPushing(bot) and not J.IsDefending(bot)
     and not J.IsDoingRoshan(bot) and not J.IsDoingTormentor(bot)
     and bot:GetActiveMode() ~= BOT_MODE_RUNE
@@ -204,17 +221,6 @@ function GetDesireHelper()
                 bot:SetTarget(towerCreep)
                 return RemapValClamped(J.GetHP(bot), 0, 0.4, BOT_MODE_DESIRE_NONE, 0.9)
             end
-        end
-    end
-
-    -- ImmortalAI Decisive Out-of-Position Punish & Coordinated Focus-Fire
-    immortalFightPlan = nil
-    if TFC and TFC.EvaluateTeamfight then
-        local okF, plan = pcall(TFC.EvaluateTeamfight, bot)
-        if okF and plan and plan.action == "focus_attack" and plan.target then
-            immortalFightPlan = plan
-            SetStickyTarget(plan.target)
-            return plan.desire or 0.80
         end
     end
 

@@ -24,6 +24,8 @@ local okImmortalSurvival, ImmortalSurvival = pcall(require, GetScriptDirectory()
 if not okImmortalSurvival then ImmortalSurvival = nil end
 local okImmortalBB, ImmortalBuyback = pcall(require, GetScriptDirectory()..'/ImmortalAI/buyback_logic')
 if not okImmortalBB then ImmortalBuyback = nil end
+local okImmortalOpt, ImmortalOpt = pcall(require, GetScriptDirectory()..'/ImmortalAI/combat_optimizer')
+if not okImmortalOpt then ImmortalOpt = nil end
 
 if BotBuild == nil then return end
 
@@ -8401,7 +8403,9 @@ function ItemUsageThink()
 	if RefreshBotHandle() then return end
 	if bot:IsInvulnerable() or not bot:IsHero() or not bot:IsAlive() or not string.find(botName, "hero") or bot:IsIllusion() then return end
 	if bot.lastItemFrameProcessTime == nil then bot.lastItemFrameProcessTime = DotaTime() end
-	if DotaTime() > 30 and (DotaTime() - bot.lastItemFrameProcessTime < (bot.frameProcessTime * (1 + Customize.ThinkLess))) then return end
+	local inCombat = #(bot:GetNearbyHeroes(1500, true, BOT_MODE_NONE) or {}) > 0
+	local itemInterval = inCombat and 0.04 or (bot.frameProcessTime * (1 + Customize.ThinkLess))
+	if DotaTime() > 30 and (DotaTime() - bot.lastItemFrameProcessTime < itemInterval) then return end
 	bot.lastItemFrameProcessTime = DotaTime()
 	if ImmortalIntel and ImmortalIntel.Update then
 		pcall(ImmortalIntel.Update, team)
@@ -8411,6 +8415,10 @@ function ItemUsageThink()
 			local okSv, didSave = pcall(ImmortalSurvival.TryClutchSave, bot)
 			if okSv and didSave then return end
 		end
+		if ImmortalOpt and ImmortalOpt.OptimizeCombatItems then
+			local okOpt, didOpt = pcall(ImmortalOpt.OptimizeCombatItems, bot)
+			if okOpt and didOpt then return end
+		end
 		ItemUsageComplement()
 	end
 end
@@ -8419,11 +8427,17 @@ function AbilityUsageThink()
 	if RefreshBotHandle() then return end
 	if bot:IsInvulnerable() or not bot:IsHero() or not bot:IsAlive() or not string.find(botName, "hero") or bot:IsIllusion() then return end
 	if bot.lastAbilityFrameProcessTime == nil then bot.lastAbilityFrameProcessTime = DotaTime() end
-	if DotaTime() > 30 and (DotaTime() - bot.lastAbilityFrameProcessTime < (bot.frameProcessTime * (1 + Customize.ThinkLess))) and bot.isBear == nil then return end
+	local inCombat = #(bot:GetNearbyHeroes(1500, true, BOT_MODE_NONE) or {}) > 0
+	local abInterval = inCombat and 0.04 or (bot.frameProcessTime * (1 + Customize.ThinkLess))
+	if DotaTime() > 30 and (DotaTime() - bot.lastAbilityFrameProcessTime < abInterval) and bot.isBear == nil then return end
 	bot.lastAbilityFrameProcessTime = DotaTime()
 	if ImmortalCombos ~= nil and not J.IsNoAbilityIllution(bot) then
 		local okCombo, usedCombo = pcall(ImmortalCombos.Think, bot)
 		if okCombo and usedCombo then return end
+	end
+	if ImmortalOpt and ImmortalOpt.OptimizeCombatAndFarmSpells and not J.IsNoAbilityIllution(bot) then
+		local okFarmAb, usedFarmAb = pcall(ImmortalOpt.OptimizeCombatAndFarmSpells, bot)
+		if okFarmAb and usedFarmAb then return end
 	end
 	if BotBuild ~= nil and not J.IsNoAbilityIllution(bot) then BotBuild.SkillsComplement() end
 end
