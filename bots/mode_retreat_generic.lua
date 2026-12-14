@@ -204,7 +204,7 @@ function GetDesireHelper()
 
     if botName == 'npc_dota_hero_lone_druid'
         and botActiveMode == BOT_MODE_ITEM
-        and GetUnitToLocationDistance(bot, vRoshanLocation)
+        and GetUnitToLocationDistance(bot, vRoshanLocation) < 1200
         and IsLocationVisible(vRoshanLocation)
     then
         if C.aegisNearby1200 then
@@ -216,7 +216,7 @@ function GetDesireHelper()
     -- when roshan dies, every desire sometimes drops to 0 somehow and it lingers in Roshan mode (which is also 0)
     if botActiveMode == BOT_MODE_ROSHAN
         and not J.IsRoshanAlive()
-        and GetUnitToLocationDistance(bot, vRoshanLocation)
+        and GetUnitToLocationDistance(bot, vRoshanLocation) < 1200
         and IsLocationVisible(vRoshanLocation)
     then
         if not C.aegisNearby1200 then

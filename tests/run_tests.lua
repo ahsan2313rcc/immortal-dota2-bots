@@ -1788,6 +1788,148 @@ local spNo = MS.EvaluateSiegePushWindow(TEAM_RADIANT, "EVEN", 5, 5, 0)
 assertTrue(not spNo.active, "MacroStrategy refuses early tower group-push without siege creep or tower-melt damage")
 end
 
+--------------------------------------------------------------------------------
+-- 25. Patch 7.42 Roshan Pit Alignment & Vision-Maximizing Next-Fight Warding
+--------------------------------------------------------------------------------
+do
+section("25. Patch 7.42 Roshan Pit Alignment & Vision-Maximizing Next-Fight Warding")
+local FO = require(GetScriptDirectory() .. "/ImmortalAI/farming_and_objectives")
+local WI = require(GetScriptDirectory() .. "/ImmortalAI/ward_intel")
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local H  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+WI.ResetForTest(); MS.ResetForTest(); H.ResetCacheForTest()
+
+-- 1. Patch 7.42a Roshan Pit Day/Night Alignment: Daytime = TOP pit (-2984, 2349), Nighttime = BOT pit (2980, -2816)
+Mock.world.gameTime = 1210; Mock.world.dotaTime = 1210 -- 20:10 = Daytime
+local dayPit = FO.GetRoshanPitLocation()
+assertTrue(dayPit.x < 0 and dayPit.y > 0, "Patch 7.42a Daytime Roshan pit is TOP river pit (NW)")
+
+Mock.world.gameTime = 920; Mock.world.dotaTime = 920 -- 15:20 = Nighttime
+local nightPit = FO.GetRoshanPitLocation()
+assertTrue(nightPit.x > 0 and nightPit.y < 0, "Patch 7.42a Nighttime Roshan pit is BOTTOM river pit (SE)")
+
+-- 2. Roshan Desire refuses forcing Roshan when >=2 enemies are actively contesting inside the pit
+Mock.world.gameTime = 1220; Mock.world.dotaTime = 1220 -- 20:20 Daytime (Top pit)
+local rBot = Mock.NewUnit({ name = "npc_dota_hero_ursa", team = TEAM_RADIANT, pid = 0, hp = 1500, maxHp = 1600, loc = Vector(-2800, 2200, 128) })
+local rE1  = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_DIRE, pid = 5, hp = 1800, maxHp = 1800, loc = Vector(-2900, 2300, 128), canBeSeen = true })
+local rE2  = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 6, hp = 1400, maxHp = 1400, loc = Vector(-3000, 2400, 128), canBeSeen = true })
+Mock.world.currentBot = rBot
+Mock.world.heroes = { rBot, rE1, rE2 }
+Mock.world.towers = {}
+MS.ResetForTest(); H.ResetCacheForTest()
+local rContestD = FO.EvaluateRoshanDesire(rBot, 0.0)
+assertTrue(rContestD <= 0.25, "EvaluateRoshanDesire refuses forcing Roshan when >=2 enemies contest the pit")
+
+-- 3. Elevated Eye Cliff reachability: ALLOWS impassable High-Ground Eye Cliffs when walkable ground exists within cast range!
+local cliffLoc = Vector(-4335, -1036, 655)
+Mock.world.heightFn = function(loc)
+    if math.abs(loc.x - cliffLoc.x) < 120 and math.abs(loc.y - cliffLoc.y) < 120 then return 5 end
+    if math.abs(loc.x - 100) < 120 and math.abs(loc.y - 100) < 120 then return 1 end
+    return 3
+end
+Mock.world.passableFn = function(loc)
+    -- Cliff pillar center is impassable, surrounding ground at 340u IS passable!
+    if math.abs(loc.x - cliffLoc.x) < 120 and math.abs(loc.y - cliffLoc.y) < 120 then return false end
+    return true
+end
+assertTrue(WI.IsWardLocReachable(cliffLoc),
+    "WardIntel accepts impassable High-Ground Eye Cliffs when walkable ground exists within 500u cast range")
+
+-- 4. Vision Maximization: High-Ground Eye Cliff massively outscores low-ground river basin & overlapping spots
+Mock.world.wards = {}
+Mock.world.towers = {}
+local cliffVision = WI.EstimateVisionScore(TEAM_RADIANT, cliffLoc, true)
+local riverVision = WI.EstimateVisionScore(TEAM_RADIANT, Vector(100, 100, 128), false)
+assertTrue(cliffVision > riverVision + 60,
+    "EstimateVisionScore strongly prefers 360-degree Eye Cliff over blind low-ground river basin")
+
+-- Overlapping allied Observer penalty
+local existingObs = Mock.NewUnit({ name = "npc_dota_observer_wards", team = TEAM_RADIANT, isHero = false, loc = Vector(-4100, -1000, 256) })
+Mock.world.wards = { existingObs }
+local overlappedVision = WI.EstimateVisionScore(TEAM_RADIANT, cliffLoc, true)
+assertTrue(overlappedVision < cliffVision - 60,
+    "EstimateVisionScore heavily penalizes placing an Observer overlapping an existing allied Observer")
+Mock.world.wards = {}
+
+-- 5. Next-Fight Ward Placement: Picks high-ground ward overlooking the predicted Next Fight (Offensive Siege Tower)
+--    even when a bad low-ground ward is much closer to the support!
+Mock.world.gameTime = 1100; Mock.world.dotaTime = 1100 -- 18:20
+local direMidT2 = Mock.NewUnit({
+    name = "dota_badguys_tower2_mid", team = TEAM_DIRE, isHero = false, isTower = true, isBuilding = true,
+    hp = 2500, maxHp = 2500, loc = Vector(2500, 2100, 256),
+})
+local radMidT1 = Mock.NewUnit({
+    name = "dota_goodguys_tower1_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 1800, maxHp = 1800, loc = Vector(-1600, -1500, 256),
+})
+local radTopT1 = Mock.NewUnit({
+    name = "dota_goodguys_tower1_top", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 1800, maxHp = 1800, loc = Vector(-6200, 1800, 256),
+})
+local radBotT1 = Mock.NewUnit({
+    name = "dota_goodguys_tower1_bot", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 1800, maxHp = 1800, loc = Vector(4900, -6100, 256),
+})
+local radMidT2 = Mock.NewUnit({
+    name = "dota_goodguys_tower2_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2500, maxHp = 2500, loc = Vector(-3500, -2800, 256),
+})
+local radMidT3 = Mock.NewUnit({
+    name = "dota_goodguys_tower3_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2500, maxHp = 2500, loc = Vector(-4600, -4100, 256),
+})
+local radTopT2 = Mock.NewUnit({
+    name = "dota_goodguys_tower2_top", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2500, maxHp = 2500, loc = Vector(-6200, -800, 256),
+})
+local radTopT3 = Mock.NewUnit({
+    name = "dota_goodguys_tower3_top", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2500, maxHp = 2500, loc = Vector(-6500, -3400, 256),
+})
+local radBotT2 = Mock.NewUnit({
+    name = "dota_goodguys_tower2_bot", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2500, maxHp = 2500, loc = Vector(-500, -6100, 256),
+})
+local radBotT3 = Mock.NewUnit({
+    name = "dota_goodguys_tower3_bot", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2500, maxHp = 2500, loc = Vector(-3900, -6100, 256),
+})
+Mock.world.towers = {
+    [TEAM_RADIANT] = {
+        [TOWER_TOP_1] = radTopT1, [TOWER_TOP_2] = radTopT2, [TOWER_TOP_3] = radTopT3,
+        [TOWER_MID_1] = radMidT1, [TOWER_MID_2] = radMidT2, [TOWER_MID_3] = radMidT3,
+        [TOWER_BOT_1] = radBotT1, [TOWER_BOT_2] = radBotT2, [TOWER_BOT_3] = radBotT3,
+    },
+    [TEAM_DIRE] = {
+        [TOWER_MID_2] = direMidT2, -- Radiant dominates tower count -> offensive siege on Dire Mid T2!
+    },
+}
+local wSupp = Mock.NewUnit({ name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, pid = 4, hp = 900, maxHp = 900, loc = Vector(300, 200, 128) })
+local wCarry = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, hp = 1600, maxHp = 1600, loc = Vector(1200, 1000, 128), items = { [0] = Mock.NewAbility({ name = "item_aegis", isItem = true }) } })
+Mock.world.currentBot = wSupp
+Mock.world.heroes = { wSupp, wCarry }
+Mock.world.heightFn = function(loc)
+    -- Siege cliff at (2800, 2700) is elevated (5), while nearby river spot (100, 100) is low (1)
+    if math.abs(loc.x - 2800) < 120 and math.abs(loc.y - 2700) < 120 then return 5 end
+    if math.abs(loc.x - 100) < 120 and math.abs(loc.y - 100) < 120 then return 1 end
+    return 3
+end
+Mock.world.passableFn = nil
+MS.ResetForTest(); WI.ResetForTest(); H.ResetCacheForTest()
+
+local fz = WI.PredictNextFightZone(TEAM_RADIANT)
+assertEq(fz.reason, "offensive_siege_fight", "PredictNextFightZone identifies upcoming Offensive Siege fight when Dominating with Aegis")
+
+local badNearSpot  = { location = Vector(100, 100, 128) }    -- Only 220u from support, but low-ground river!
+local siegeCliff   = { location = Vector(2800, 2700, 655) }  -- High-ground Eye Cliff overlooking Dire Mid T2 siege fight!
+local chosenWard = WI.ChooseBestObserverSpot(wSupp, { badNearSpot, siegeCliff }, false)
+assertTrue(chosenWard == siegeCliff,
+    "ChooseBestObserverSpot picks High-Ground Next-Fight Siege Cliff over closer low-ground ward")
+
+Mock.world.heightFn = nil
+Mock.world.passableFn = nil
+end
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

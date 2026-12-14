@@ -97,27 +97,41 @@ function GetDesireHelper()
 		end
 	end
 
-    -- Priority 2: Smart Observer Ward Placement (avoids compromised cliffs, prioritizes active Roshan pit)
-    if J.CanCastAbility(ObserverWard) then
-        local hAvailabeObserverWardSpots = W.GetAvailabeObserverWardSpots(bot)
-		if WardIntel and WardIntel.ChooseBestObserverSpot then
-			local okS, smartSpot = pcall(WardIntel.ChooseBestObserverSpot, bot, hAvailabeObserverWardSpots)
-			hTargetSpot = (okS and smartSpot) or W.GetClosestObserverWardSpot(bot, hAvailabeObserverWardSpots)
-		else
-			hTargetSpot = W.GetClosestObserverWardSpot(bot, hAvailabeObserverWardSpots)
+	-- Priority 2: Smart Observer Ward Placement (maximizes vision elevation/sightlines & next-fight relevance!)
+	if J.CanCastAbility(ObserverWard) then
+		local now = DotaTime()
+		local keepLocked = hTargetSpot ~= nil and hTargetSpot.location ~= nil
+			and (not bPriorDeward)
+			and now < (bot._immortalWardLockUntil or -999)
+			and (not X.IsEnemyCloserToWardLocation(hTargetSpot.location) or J.IsRealInvisible(bot))
+			and not W.IsOtherWardClose(hTargetSpot.location, 'npc_dota_observer_wards', 2200, true, false)
+			and not W.IsThereEnemySentry(hTargetSpot.location, 1100)
+
+		if not keepLocked then
+			local hAvailabeObserverWardSpots = W.GetAvailabeObserverWardSpots(bot)
+			if WardIntel and WardIntel.ChooseBestObserverSpot then
+				local okS, smartSpot = pcall(WardIntel.ChooseBestObserverSpot, bot, hAvailabeObserverWardSpots, true)
+				hTargetSpot = (okS and smartSpot) or W.GetClosestObserverWardSpot(bot, hAvailabeObserverWardSpots)
+			else
+				hTargetSpot = W.GetClosestObserverWardSpot(bot, hAvailabeObserverWardSpots)
+			end
+			if hTargetSpot and hTargetSpot.location then
+				bot._immortalWardLockUntil = now + 8.0
+			end
 		end
-		if hTargetSpot and (not X.IsEnemyCloserToWardLocation(hTargetSpot.location) or J.IsRealInvisible(bot)) then
-			if DotaTime() < 0 and DotaTime() > (J.IsModeTurbo() and -45 or -60) then
+
+		if hTargetSpot and hTargetSpot.location and (not X.IsEnemyCloserToWardLocation(hTargetSpot.location) or J.IsRealInvisible(bot)) then
+			if now < 0 and now > (J.IsModeTurbo() and -45 or -60) then
 				return BOT_MODE_DESIRE_ABSOLUTE
 			end
 
-			if DotaTime() > fLastWardPlantTime + 1.0 then
-				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 3200 then
+			if now > fLastWardPlantTime + 1.0 then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 4200 then
 					return BOT_MODE_DESIRE_VERYHIGH
 				end
 			end
 		end
-    end
+	end
 
     -- Priority 3: Standard OHA Sentry Ward spots
     if J.CanCastAbility(SentryWard) then
@@ -186,6 +200,7 @@ function Think()
 
 				fLastWardPlantTime = DotaTime()
 				hTargetSpot.plant_time_obs = DotaTime()
+				bot._immortalWardLockUntil = -999
 				return
 			else
 				bot:Action_MoveToLocation(hTargetSpot.location)

@@ -390,6 +390,15 @@ function Mock.InstallGlobals()
     function GetLinearProjectiles() return Mock.world.linearProjectiles end
     function GetDroppedItemList() return Mock.world.droppedItems end
     function GetTreeLocation(treeId) return Vector(treeId * 50, treeId * 50, 128) end
+    function GetHeightLevel(loc)
+        if Mock.world.heightFn then return Mock.world.heightFn(loc) end
+        return 3
+    end
+    function IsLocationPassable(loc)
+        if Mock.world.passableFn then return Mock.world.passableFn(loc) end
+        return true
+    end
+    function IsLocationVisible(loc) return true end
 end
 
 --------------------------------------------------------------------------------

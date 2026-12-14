@@ -207,7 +207,7 @@ local WardLocationsBeforeAllyTowerFall__Dire = {
 		[2] = { location = Vector(2769.960693, -1521.609985), plant_time_obs = 0, plant_time_sentry = 0, },
 		[3] = { location = Vector(-1679.397339, 3541.931396), plant_time_obs = 0, plant_time_sentry = 0, },
 		[4] = { location = Vector(-2400.793457, 1431.276611), plant_time_obs = 0, plant_time_sentry = 0, },
-		[4] = { location = Vector(1631.129028, -604.961731), plant_time_obs = 0, plant_time_sentry = 0, },
+		[5] = { location = Vector(1631.129028, -604.961731), plant_time_obs = 0, plant_time_sentry = 0, },
 	},
 	[TOWER_BOT_1] = {
 		[1] = { location = Vector(4318.670410, -3305.405518), plant_time_obs = 0, plant_time_sentry = 0, },
@@ -242,7 +242,7 @@ local WardLocationsBeforeAllyTowerFall__Dire = {
 		[2] = { location = Vector(1029.402222, 3571.081055), plant_time_obs = 0, plant_time_sentry = 0, },
 		[3] = { location = Vector(450.604736, 4730.952148), plant_time_obs = 0, plant_time_sentry = 0, },
 		[4] = { location = Vector(605.637573, 6996.875977), plant_time_obs = 0, plant_time_sentry = 0, },
-		[4] = { location = Vector(2174.007812, 4253.548828), plant_time_obs = 0, plant_time_sentry = 0, },
+		[5] = { location = Vector(2174.007812, 4253.548828), plant_time_obs = 0, plant_time_sentry = 0, },
 	},
 	[TOWER_MID_3] = {
 		[1] = { location = Vector(4041.562256, 3465.514893), plant_time_obs = 0, plant_time_sentry = 0, },
@@ -282,9 +282,9 @@ local WardLocationsAfterEnemyTowerFall__Dire = {
 
 	[TOWER_TOP_2] = {
 		[1] = { location = Vector(-5217.980957, -1648.555908), plant_time_obs = 0, plant_time_sentry = 0, },
-		[1] = { location = Vector(-4334.572266, -1036.464844), plant_time_obs = 0, plant_time_sentry = 0, },
-		[2] = { location = Vector(-7579.280762, -1119.693848), plant_time_obs = 0, plant_time_sentry = 0, },
-		[3] = { location = Vector(-5685, -3139), plant_time_obs = 0, plant_time_sentry = 0, },
+		[2] = { location = Vector(-4334.572266, -1036.464844), plant_time_obs = 0, plant_time_sentry = 0, },
+		[3] = { location = Vector(-7579.280762, -1119.693848), plant_time_obs = 0, plant_time_sentry = 0, },
+		[4] = { location = Vector(-5685, -3139), plant_time_obs = 0, plant_time_sentry = 0, },
 	},
 	[TOWER_MID_2] = {
 		[1] = { location = Vector(-1288.532471, -4351.110352), plant_time_obs = 0, plant_time_sentry = 0, },
@@ -372,12 +372,32 @@ function X.GetGameStartWardSpots()
 	return GetTeam() == TEAM_RADIANT and WardSpotRadiant or WardSpotDire
 end
 
+-- Elevated Eye Cliffs in Dota 2 have IsLocationPassable == false; allow them as long as
+-- adjacent walkable ground exists within Observer/Sentry cast range (500u)!
+function X.IsValidWardPlacement(loc)
+	if not loc then return false end
+	if IsLocationPassable and IsLocationPassable(loc) then
+		return true
+	end
+	if GetHeightLevel and (GetHeightLevel(loc) or 0) >= 4 then
+		if not IsLocationPassable then return true end
+		local offsets = { {340, 0}, {-340, 0}, {0, 340}, {0, -340}, {250, 250}, {-250, -250} }
+		for i = 1, #offsets do
+			if IsLocationPassable(Vector(loc.x + offsets[i][1], loc.y + offsets[i][2], loc.z or 256)) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 function X.GetAvailabeObserverWardSpots(bot)
 	local availableSpots = {}
+	local nObsMinSep = 2400 -- Keep wide non-overlapping map coverage while allowing adjacent objective fight wards
 
 	if DotaTime() < 0 then
 		for _, spot in pairs(X.GetGameStartWardSpots()) do
-			if not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nVisionRadius * 2, true, false) and not X.IsThereEnemySentry(spot.location, 1100) then
+			if not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nObsMinSep, true, false) and not X.IsThereEnemySentry(spot.location, 1100) then
 				table.insert(availableSpots, spot)
 			end
 		end
@@ -387,7 +407,7 @@ function X.GetAvailabeObserverWardSpots(bot)
 
 	if J.IsEarlyGame() then
 		for _, spot in pairs(X.GetEarlyGameWardSpots()) do
-			if not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nVisionRadius * 2, true, false)
+			if not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nObsMinSep, true, false)
 			and not X.IsThereEnemySentry(spot.location, 1100)
 			and (spot.plant_time_obs == 0 or (DotaTime() > spot.plant_time_obs + 360))
 			then
@@ -416,8 +436,8 @@ function X.GetAvailabeObserverWardSpots(bot)
 					for tower, spots in pairs(WardLocationsBeforeAllyTowerFall__Radiant) do
 						if tower == nTowerList[i] then
 							for _, spot in pairs(spots) do
-								if IsLocationPassable(spot.location)
-								and not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nVisionRadius * 2, true, false)
+								if X.IsValidWardPlacement(spot.location)
+								and not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nObsMinSep, true, false)
 								and not X.IsThereEnemySentry(spot.location, 1100)
 								and (spot.plant_time_obs == 0 or (DotaTime() > spot.plant_time_obs + 360))
 								then
@@ -430,8 +450,8 @@ function X.GetAvailabeObserverWardSpots(bot)
 					for tower, spots in pairs(WardLocationsBeforeAllyTowerFall__Dire) do
 						if tower == nTowerList[i] then
 							for _, spot in pairs(spots) do
-								if IsLocationPassable(spot.location)
-								and not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nVisionRadius * 2, true, false)
+								if X.IsValidWardPlacement(spot.location)
+								and not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nObsMinSep, true, false)
 								and not X.IsThereEnemySentry(spot.location, 1100)
 								and (spot.plant_time_obs == 0 or (DotaTime() > spot.plant_time_obs + 360))
 								then
@@ -461,8 +481,8 @@ function X.GetAvailabeObserverWardSpots(bot)
 					for tower, spots in pairs(WardLocationsAfterEnemyTowerFall__Radiant) do
 						if tower == nTowerList[i] then
 							for _, spot in pairs(spots) do
-								if IsLocationPassable(spot.location)
-								and not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nVisionRadius * 2, true, false)
+								if X.IsValidWardPlacement(spot.location)
+								and not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nObsMinSep, true, false)
 								and not X.IsThereEnemySentry(spot.location, 1100)
 								and (spot.plant_time_obs == 0 or (DotaTime() > spot.plant_time_obs + 360))
 								then
@@ -475,8 +495,8 @@ function X.GetAvailabeObserverWardSpots(bot)
 					for tower, spots in pairs(WardLocationsAfterEnemyTowerFall__Dire) do
 						if tower == nTowerList[i] then
 							for _, spot in pairs(spots) do
-								if IsLocationPassable(spot.location)
-								and not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nVisionRadius * 2, true, false)
+								if X.IsValidWardPlacement(spot.location)
+								and not X.IsOtherWardClose(spot.location, 'npc_dota_observer_wards', nObsMinSep, true, false)
 								and not X.IsThereEnemySentry(spot.location, 1100)
 								and (spot.plant_time_obs == 0 or (DotaTime() > spot.plant_time_obs + 360))
 								then
@@ -546,7 +566,7 @@ function X.GetPossibleSentryWardSpots(bot)
 						for tower, spots in pairs(WardLocationsBeforeAllyTowerFall__Radiant) do
 							if tower == nTowerList[i] then
 								for _, spot in pairs(spots) do
-									if IsLocationPassable(spot.location)
+									if X.IsValidWardPlacement(spot.location)
 									and not X.IsOtherWardClose(spot.location, 'npc_dota_sentry_wards', 1200, true, false)
 									and not J.Site.IsLocationHaveTrueSight(spot.location)
 									then
@@ -563,7 +583,7 @@ function X.GetPossibleSentryWardSpots(bot)
 						for tower, spots in pairs(WardLocationsBeforeAllyTowerFall__Dire) do
 							if tower == nTowerList[i] then
 								for _, spot in pairs(spots) do
-									if IsLocationPassable(spot.location)
+									if X.IsValidWardPlacement(spot.location)
 									and not X.IsOtherWardClose(spot.location, 'npc_dota_sentry_wards', 1200, true, false)
 									and not J.Site.IsLocationHaveTrueSight(spot.location)
 									then
@@ -597,7 +617,7 @@ function X.GetPossibleSentryWardSpots(bot)
 						for tower, spots in pairs(WardLocationsAfterEnemyTowerFall__Radiant) do
 							if tower == nTowerList[i] then
 								for _, spot in pairs(spots) do
-									if IsLocationPassable(spot.location)
+									if X.IsValidWardPlacement(spot.location)
 									and not X.IsOtherWardClose(spot.location, 'npc_dota_sentry_wards', 1200, true, false)
 									and not J.Site.IsLocationHaveTrueSight(spot.location)
 									then
@@ -614,7 +634,7 @@ function X.GetPossibleSentryWardSpots(bot)
 						for tower, spots in pairs(WardLocationsAfterEnemyTowerFall__Dire) do
 							if tower == nTowerList[i] then
 								for _, spot in pairs(spots) do
-									if IsLocationPassable(spot.location)
+									if X.IsValidWardPlacement(spot.location)
 									and not X.IsOtherWardClose(spot.location, 'npc_dota_sentry_wards', 1200, true, false)
 									and not J.Site.IsLocationHaveTrueSight(spot.location)
 									then

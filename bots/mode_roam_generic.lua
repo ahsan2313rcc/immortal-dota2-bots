@@ -1516,7 +1516,11 @@ function ConsiderGeneralRoamingInConditions()
 	-- end
 
 	-- 目前可能会导致bot往敌方队伍里走或者浪费时间乱走被团灭
-	local isBotTryingHardToAttack = J.IsAttacking(bot) or (bot:GetActiveMode() == BOT_MODE_ATTACK and bot:GetActiveModeDesire() > 0.7)
+	local isBotTryingHardToAttack = J.IsAttacking(bot)
+		or (bot:GetActiveMode() == BOT_MODE_ATTACK and bot:GetActiveModeDesire() > 0.7)
+		or bot:GetActiveMode() == BOT_MODE_ROSHAN
+		or J.IsDoingRoshan(bot)
+		or GetUnitToLocationDistance(bot, J.GetCurrentRoshanLocation()) < 850
 	ShouldBotsSpreadOut = not isBotTryingHardToAttack and J.Utils.ShouldBotsSpreadOut(bot, 450)
 	if ShouldBotsSpreadOut then
 		return 0.91

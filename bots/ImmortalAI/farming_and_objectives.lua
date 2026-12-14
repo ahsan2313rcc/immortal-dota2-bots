@@ -22,14 +22,15 @@ local FS  = require(GetScriptDirectory() .. "/ImmortalAI/fow_and_smoke")
 local FO = {}
 
 -- Patch 7.42a Map Objective Coordinates
-local ROSH_BOT_PIT = Vector( 2900, -2900, 128) -- Daytime Roshan Pit (Radiant side / Bot)
-local ROSH_TOP_PIT = Vector(-2900,  2900, 128) -- Nighttime Roshan Pit (Dire side / Top)
+-- Roshan: Daytime = Top river pit (NW), Nighttime = Bottom river pit (SE)
+local ROSH_TOP_PIT = Vector(-2984,  2349, 128) -- Daytime Roshan Pit (Top / NW river)
+local ROSH_BOT_PIT = Vector( 2980, -2816, 128) -- Nighttime Roshan Pit (Bot / SE river)
 
-local TORMENTOR_BOT = Vector( 6050, -6150, 256) -- Daytime Tormentor (Bot corner)
-local TORMENTOR_TOP = Vector(-6050,  6150, 256) -- Nighttime Tormentor (Top corner)
+local TORMENTOR_BOT = Vector( 7499, -7847, 256) -- Daytime Tormentor (Bot-East corner, opposite Top Roshan)
+local TORMENTOR_TOP = Vector(-7229,  7933, 256) -- Nighttime Tormentor (Top-West corner, opposite Bot Roshan)
 
-local RADIANT_WISDOM = Vector(-7900,  -600, 256) -- Radiant Shrine of Wisdom (Left edge)
-local DIRE_WISDOM    = Vector( 7900,   600, 256) -- Dire Shrine of Wisdom (Right edge)
+local RADIANT_WISDOM = Vector(-8126,  -320, 256) -- Radiant Shrine of Wisdom (Left edge)
+local DIRE_WISDOM    = Vector( 8319,   266, 256) -- Dire Shrine of Wisdom (Right edge)
 
 local LOTUS_TOP = Vector(-6600,  4950, 128)
 local LOTUS_BOT = Vector( 6600, -4950, 128)
@@ -51,9 +52,9 @@ end
 
 function FO.GetRoshanPitLocation()
     if FO.IsDayTime() then
-        return ROSH_BOT_PIT
+        return ROSH_TOP_PIT
     end
-    return ROSH_TOP_PIT
+    return ROSH_BOT_PIT
 end
 
 function FO.GetTormentorLocation()
@@ -245,9 +246,19 @@ function FO.EvaluateRoshanDesire(bot, baseDesire)
         return d
     end
 
-    -- Low HP / outnumbered check
+    -- Low HP / outnumbered / active enemy contest at pit check
     if U.GetHealthPct(bot) < 0.45 or st.aliveAllies < 3 then
         return math.min(d, 0.25)
+    end
+    local pitLoc = FO.GetRoshanPitLocation()
+    local enemiesAtPit = 0
+    for _, e in ipairs(U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)) do
+        if U.IsValidEnemy(e) and U.IsRealHero(e) and U.Dist2D(e:GetLocation(), pitLoc) <= 1350 then
+            enemiesAtPit = enemiesAtPit + 1
+        end
+    end
+    if enemiesAtPit >= 2 and (st.aliveAllies - st.aliveEnemies) < 2 then
+        return math.min(d, 0.15)
     end
 
     -- CASE 1: Won a teamfight (2+ enemy deaths, 3+ allies alive) -> Immediately translate into Roshan!
