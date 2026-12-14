@@ -5388,78 +5388,19 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		end
 
 
-		--第二种情况:有多个敌人但可以卡视野TP
-		local nAttackAllyList = J.GetNearbyHeroes(bot, 1500, false, BOT_MODE_ATTACK )
-		if botHP < ( 0.15 + 0.24 * nEnemyCount )
-			and #nAttackAllyList == 0
-			and bot:WasRecentlyDamagedByAnyHero( 6.0 )
-			and X.CanJuke()
-			and nEnemyCount <= ( botHP < 0.4 and 2 or 3 )
-			and nAllyCount <= 2
-			and itemFlask == nil
-			and not bot:HasModifier( "modifier_tango_heal" )
-			and not bot:HasModifier( "modifier_flask_healing" )
-			and not bot:HasModifier( "modifier_item_urn_heal" )
-			and not bot:HasModifier( "modifier_item_spirit_vessel_heal" )
-			and not bot:HasModifier( "modifier_juggernaut_healing_ward_heal" )
-			and bot:DistanceFromFountain() > nMinTPDistance - 600
-		then
-			tpLoc = J.GetTeamFountain()
-			sCastMotive = '撤退:2'
-
-			if botName == 'npc_dota_hero_furion'
-			then
-				local Teleportation = bot:GetAbilityByName('furion_teleportation')
-				if Teleportation:IsTrained()
-				and Teleportation:IsFullyCastable()
-				then
-					bot.useProphetTP = true
-					bot.ProphetTPLocation = hEffectTarget
-					return BOT_ACTION_DESIRE_NONE
+		-- ImmortalAI Math-Driven Retreat TP when enemies are chasing:
+		--   (1) Opponents have NO available TP cancel (or BKB active vs 0 BKB-pierce)
+		--   (2) Bot survives 3.0s of incoming enemy damage
+		--   (3) Bot CANNOT simply outrun the chasers without burning 100g TP!
+		if nEnemyCount >= 1 and ImmortalSurvival and ImmortalSurvival.EvaluateRetreatTP then
+			local okTP, tpPlan = pcall(ImmortalSurvival.EvaluateRetreatTP, bot)
+			if okTP and tpPlan then
+				if tpPlan.shouldTP and tpPlan.loc then
+					return BOT_ACTION_DESIRE_HIGH, tpPlan.loc, sCastType, tpPlan.reason
 				end
+				-- If our math says enemies have a cancel, we die in 3s, OR we can outrun them -> DO NOT burn TP!
+				return BOT_ACTION_DESIRE_NONE
 			end
-
-			return BOT_ACTION_DESIRE_HIGH, tpLoc, sCastType, sCastMotive
-		end
-
-
-		--第三种情况:只有一个敌人且残血直接T回家
-		if botHP < 0.22
-			and #nAttackAllyList == 0
-			and bot:GetLevel() >= 9
-			and X.CanJuke()
-			and nEnemyCount <= 1
-			and nAllyCount <= 2
-			and itemFlask == nil
-			and bot:GetAttackTarget() == nil
-			and botName ~= 'npc_dota_hero_huskar'
-			and botName ~= 'npc_dota_hero_slark'
-			and not bot:HasModifier( "modifier_flask_healing" )
-			and not bot:HasModifier( "modifier_clarity_potion" )
-			and not bot:HasModifier( "modifier_filler_heal" )
-			and not bot:HasModifier( "modifier_item_urn_heal" )
-			and not bot:HasModifier( "modifier_item_spirit_vessel_heal" )
-			and not bot:HasModifier( "modifier_juggernaut_healing_ward_heal" )
-			and not bot:HasModifier( "modifier_bottle_regeneration" )
-			and not bot:HasModifier( "modifier_tango_heal" )
-			and bot:DistanceFromFountain() > nMinTPDistance - 600
-		then
-			tpLoc = J.GetTeamFountain()
-			sCastMotive = '撤退:3'
-
-			if botName == 'npc_dota_hero_furion'
-			then
-				local Teleportation = bot:GetAbilityByName('furion_teleportation')
-				if Teleportation:IsTrained()
-				and Teleportation:IsFullyCastable()
-				then
-					bot.useProphetTP = true
-					bot.ProphetTPLocation = hEffectTarget
-					return BOT_ACTION_DESIRE_NONE
-				end
-			end
-
-			return BOT_ACTION_DESIRE_HIGH, tpLoc, sCastType, sCastMotive
 		end
 	end
 

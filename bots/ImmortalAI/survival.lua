@@ -362,20 +362,175 @@ function SV.TryClutchSave(bot)
         end
     end
 
-    -- 7. Clutch BKB-TP Out ONLY when genuinely trapped far from fountain (<28% HP, >=2 enemies, magic immune)!
-    if isRetreating and hpPct < 0.28 and #enemies >= 2 and bot:IsMagicImmune() and (threat.readyBkbPiercing == 0) then
-        local distFnt = (bot.DistanceFromFountain and bot:DistanceFromFountain()) or 5000
-        if distFnt > 3000 then
-            local tp = U.GetTPScroll(bot)
-            if tp then
-                local fountain = U.GetTeamFountain(team)
-                bot:Action_UseAbilityOnLocation(tp, fountain)
-                return true, "clutch_bkb_tp_out"
-            end
+    -- 7. Math-Driven Retreat TP:
+    --    Only TP out when: (1) enemies have NO available TP cancel (or BKB active with 0 BKB-pierce),
+    --    (2) we SURVIVE 3.0s of incoming damage, AND (3) we CANNOT simply outrun them!
+    if isRetreating and #enemies >= 1 then
+        local tpPlan = SV.EvaluateRetreatTP(bot)
+        if tpPlan.shouldTP and tpPlan.item and tpPlan.loc then
+            bot:Action_UseAbilityOnLocation(tpPlan.item, tpPlan.loc)
+            return true, tpPlan.reason
         end
     end
 
     return false, nil
+end
+
+--------------------------------------------------------------------------------
+-- 2b. Math-Driven Retreat TP Evaluator
+--     Checks:
+--       (1) Enemy TP-cancel availability (enemy_intel cooldowns + Basher/Void/Slardar/SB)
+--       (2) 3.0-second incoming damage vs remaining HP (+ 3s regen)
+--       (3) Can the hero simply outrun all chasers without wasting a 100g TP scroll?
+-- Returns: { shouldTP = bool, reason = string, item = tp|nil, loc = Vector|nil,
+--            dmg3s = number, hp3s = number, canOutrun = bool, hasCancel = bool }
+--------------------------------------------------------------------------------
+local BASHER_CANCEL_HEROES = {
+    npc_dota_hero_faceless_void  = true,
+    npc_dota_hero_slardar        = true,
+    npc_dota_hero_spirit_breaker = true,
+    npc_dota_hero_troll_warlord  = true,
+}
+
+function SV.EvaluateRetreatTP(bot)
+    local no = {
+        shouldTP = false, reason = "invalid", item = nil, loc = nil,
+        dmg3s = 0, hp3s = 0, canOutrun = true, hasCancel = false,
+    }
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return no end
+    if U.IsHardDisabled(bot) or bot:IsChanneling() or bot:IsRooted() then
+        no.reason = "cannot_channel"
+        return no
+    end
+
+    local tp = U.GetTPScroll(bot)
+    if not tp then
+        no.reason = "no_tp_ready"
+        return no
+    end
+
+    local distFnt = (bot.DistanceFromFountain and bot:DistanceFromFountain()) or 5000
+    if distFnt <= 2600 then
+        no.reason = "close_to_fountain_walk"
+        return no
+    end
+
+    local team = bot:GetTeam()
+    local bLoc = bot:GetLocation()
+    local enemies = bot:GetNearbyHeroes(1350, true, BOT_MODE_NONE) or {}
+    if #enemies == 0 then
+        no.reason = "no_enemies_near"
+        return no
+    end
+
+    -- 1. CHECK ENEMY TP CANCELS (using live enemy_intel cooldowns + basher/pierce threats!)
+    local threat = EI.GetThreatAt(team, bLoc, 1250)
+    local isBkb = bot:IsMagicImmune()
+    local hasCancel = false
+
+    if isBkb then
+        if (threat.readyBkbPiercing or 0) >= 1 then
+            hasCancel = true
+        end
+    else
+        if (threat.readyDisables or 0) >= 1 or (threat.readyBkbPiercing or 0) >= 1 then
+            hasCancel = true
+        end
+    end
+
+    -- Also check melee passive bashers (Void/Slardar/SB/Basher/Abyssal) within reach during 3s!
+    if not hasCancel then
+        for i = 1, #enemies do
+            local e = enemies[i]
+            if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsHardDisabled(e) then
+                local d = U.Dist2D(bLoc, e:GetLocation())
+                local eName = e:GetUnitName()
+                local eProf = EI.GetEnemyProfile(e, team)
+                local hasBasher = BASHER_CANCEL_HEROES[eName]
+                    or (eProf.knownItems and (eProf.knownItems["item_basher"] or eProf.knownItems["item_abyssal_blade"]))
+                if hasBasher and d <= 650 then
+                    hasCancel = true
+                    break
+                end
+            end
+        end
+    end
+
+    if hasCancel then
+        return {
+            shouldTP = false, reason = "enemy_tp_cancel_ready",
+            item = tp, loc = nil, dmg3s = 0, hp3s = bot:GetHealth() or 0,
+            canOutrun = false, hasCancel = true,
+        }
+    end
+
+    -- 2. CALCULATE 3.0-SECOND INCOMING DAMAGE vs REMAINING HP (+ 3s regen)
+    local urgency3s = CM.EvaluateAllySaveUrgency(bot, enemies, 3.0)
+    local dmg3s = urgency3s.incomingDamage or 0
+    local hp3s  = (bot:GetHealth() or 0) + ((bot.GetHealthRegen and bot:GetHealthRegen()) or 2.0) * 3.0
+    -- If magic immune, ignore magic spell portion (~45% discount on incoming spell burst)
+    if isBkb then
+        dmg3s = dmg3s * 0.60
+    end
+
+    if dmg3s >= hp3s * 0.90 then
+        return {
+            shouldTP = false, reason = "dies_during_3s_tp_channel",
+            item = tp, loc = nil, dmg3s = dmg3s, hp3s = hp3s,
+            canOutrun = false, hasCancel = false,
+        }
+    end
+
+    -- 3. CAN WE SIMPLY OUTRUN THEM WITHOUT BURNING A 100g TP SCROLL?
+    local myMS = (bot.GetCurrentMovementSpeed and bot:GetCurrentMovementSpeed()) or 320
+    local hpPct = U.GetHealthPct(bot)
+    local canOutrun = true
+
+    for i = 1, #enemies do
+        local e = enemies[i]
+        if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsHardDisabled(e) then
+            local dist = U.Dist2D(bLoc, e:GetLocation())
+            local eMS  = (e.GetCurrentMovementSpeed and e:GetCurrentMovementSpeed()) or 320
+            local eAtk = (e.GetAttackRange and e:GetAttackRange()) or 150
+            local eProf = EI.GetEnemyProfile(e, team)
+
+            -- Cannot safely outrun if enemy is faster/matched in speed, already in attack range,
+            -- OR holds a ready gap-closer/Blink!
+            if (eMS >= myMS - 10 and dist <= 900)
+                or (dist <= eAtk + 180)
+                or (eProf.known and eProf.hasEscapeReady and dist <= 1150)
+            then
+                canOutrun = false
+                break
+            end
+        end
+    end
+
+    -- Even if technically slightly faster, if HP is critically low (<24%) and ranged enemy is close, don't risk walking
+    if hpPct < 0.24 and dmg3s > (hp3s * 0.40) then
+        canOutrun = false
+    end
+
+    if canOutrun then
+        return {
+            shouldTP = false, reason = "can_outrun_save_tp",
+            item = tp, loc = nil, dmg3s = dmg3s, hp3s = hp3s,
+            canOutrun = true, hasCancel = false,
+        }
+    end
+
+    -- Safe 3-second escape TP confirmed! (0 cancels, survives 3s dmg, cannot outrun)
+    local fountain = U.GetTeamFountain(team)
+    return {
+        shouldTP  = true,
+        reason    = isBkb and "clutch_bkb_tp_out" or "safe_3s_escape_tp",
+        item      = tp,
+        loc       = fountain,
+        dmg3s     = dmg3s,
+        hp3s      = hp3s,
+        canOutrun = false,
+        hasCancel = false,
+    }
 end
 
 --------------------------------------------------------------------------------

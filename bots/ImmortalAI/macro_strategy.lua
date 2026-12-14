@@ -116,6 +116,161 @@ local function pickBestRallyLane(team)
     return bestLane
 end
 
+local TOWER_MELTERS = {
+    npc_dota_hero_dragon_knight = 1.6,
+    npc_dota_hero_shadow_shaman = 1.8,
+    npc_dota_hero_death_prophet = 1.8,
+    npc_dota_hero_leshrac       = 1.7,
+    npc_dota_hero_pugna         = 1.7,
+    npc_dota_hero_jakiro        = 1.5,
+    npc_dota_hero_lycan         = 1.7,
+    npc_dota_hero_furion        = 1.6,
+    npc_dota_hero_luna          = 1.5,
+    npc_dota_hero_terrorblade   = 1.6,
+    npc_dota_hero_tiny          = 1.5,
+    npc_dota_hero_clinkz        = 1.5,
+    npc_dota_hero_drow_ranger   = 1.5,
+    npc_dota_hero_sniper        = 1.4,
+    npc_dota_hero_troll_warlord = 1.5,
+    npc_dota_hero_broodmother   = 1.6,
+    npc_dota_hero_beastmaster   = 1.4,
+    npc_dota_hero_visage        = 1.4,
+    npc_dota_hero_chen          = 1.4,
+    npc_dota_hero_razor         = 1.3,
+    npc_dota_hero_chaos_knight  = 1.4,
+    npc_dota_hero_lone_druid    = 1.7,
+    npc_dota_hero_alchemist     = 1.3,
+    npc_dota_hero_huskar        = 1.3,
+}
+
+local function computeUnitTowerPower(u)
+    if not U.IsValidUnit(u) or not U.IsRealHero(u) then return 0 end
+    local name = u:GetUnitName() or ""
+    local power = TOWER_MELTERS[name] or 0.70
+    local dmg = (u.GetAttackDamage and u:GetAttackDamage()) or 65
+    if dmg >= 130 then power = power + 0.35
+    elseif dmg >= 95 then power = power + 0.18 end
+    if u.FindItemSlot then
+        if u:FindItemSlot("item_desolator") >= 0 then power = power + 0.65 end
+        if u:FindItemSlot("item_meteor_hammer") >= 0 then power = power + 0.65 end
+        if u:FindItemSlot("item_assault") >= 0 then power = power + 0.45 end
+    end
+    return power
+end
+
+-- Evaluates whether our team should gang up on an outer Tier 1 / Tier 2 tower
+-- ONLY when paired with an allied Siege Creep (Catapult) OR strong tower-melting damage!
+function MS.EvaluateSiegePushWindow(team, posture, aliveAllies, aliveEnemies, enemiesAtBase)
+    local none = { active = false, lane = nil, tower = nil, tier = 0, hasSiegeCreep = false, towerPower = 0, reason = "no_siege_window" }
+    local now = getNow()
+    -- Outer tower economy pushes: 4:45 .. 28:00, not when base is threatened or behind!
+    if now < 285 or now > 1680 then return none end
+    if posture == "DEFEND_BASE" or posture == "BEHIND" or (enemiesAtBase or 0) >= 1 then return none end
+    if (aliveAllies or 5) < 3 then return none end
+
+    local enemyTeam = (team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+    local allies = U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)
+    local enemies = U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)
+    local allyCreeps = U.GetCachedUnitList(UNIT_LIST_ALLIED_CREEPS)
+
+    local lanes = {
+        { lane = LANE_TOP, t1 = TOWER_TOP_1, t2 = TOWER_TOP_2 },
+        { lane = LANE_MID, t1 = TOWER_MID_1, t2 = TOWER_MID_2 },
+        { lane = LANE_BOT, t1 = TOWER_BOT_1, t2 = TOWER_BOT_2 },
+    }
+
+    local best = nil
+    local bestScore = -1e9
+
+    for i = 1, #lanes do
+        local info = lanes[i]
+        local t = GetTower and GetTower(enemyTeam, info.t1) or nil
+        local tier = 1
+        if not U.IsValidUnit(t) then
+            t = GetTower and GetTower(enemyTeam, info.t2) or nil
+            tier = 2
+        end
+        if U.IsValidUnit(t) then
+            local tLoc = t:GetLocation()
+            local tHpPct = U.GetHealthPct(t)
+
+            local hasSiegeCreep = false
+            local allyCreepsNear = 0
+            for ci = 1, #allyCreeps do
+                local c = allyCreeps[ci]
+                if U.IsValidUnit(c) and c:GetTeam() == team then
+                    local d = U.Dist2D(c:GetLocation(), tLoc)
+                    if d <= 2200 then
+                        allyCreepsNear = allyCreepsNear + 1
+                        if string.find(string.lower(c:GetUnitName() or ""), "siege") then
+                            hasSiegeCreep = true
+                        end
+                    end
+                end
+            end
+
+            local towerPower = 0
+            local readyAllies = 0
+            for ai = 1, #allies do
+                local a = allies[ai]
+                if U.IsValidUnit(a) and U.IsRealHero(a) and a:GetTeam() == team and U.GetHealthPct(a) >= 0.50 then
+                    local d = U.Dist2D(a:GetLocation(), tLoc)
+                    if d <= 3400 then
+                        readyAllies = readyAllies + 1
+                        towerPower = towerPower + computeUnitTowerPower(a)
+                    end
+                end
+            end
+
+            local defenders = 0
+            for ei = 1, #enemies do
+                local e = enemies[ei]
+                if U.IsValidEnemy(e) and U.IsRealHero(e) and U.Dist2D(e:GetLocation(), tLoc) <= 1800 then
+                    defenders = defenders + 1
+                end
+            end
+
+            local qualifies = false
+            local reason = "no_siege_window"
+            if readyAllies >= 2 and (readyAllies >= defenders or posture == "DOMINATING") then
+                if hasSiegeCreep and towerPower >= 1.9 then
+                    qualifies = true
+                    reason = "siege_creep_tower_push"
+                elseif tHpPct < 0.48 and towerPower >= 1.8 then
+                    qualifies = true
+                    reason = "finish_low_outer_tower"
+                elseif towerPower >= 3.2 and allyCreepsNear >= 2 then
+                    qualifies = true
+                    reason = "high_tower_damage_group_push"
+                end
+            end
+
+            if qualifies then
+                local sc = towerPower * 25 + readyAllies * 20 + (1.0 - tHpPct) * 60 - defenders * 22
+                if hasSiegeCreep then sc = sc + 45 end
+                if tier == 1 then sc = sc + 20 end
+                if info.lane == LANE_MID then sc = sc + 12 end
+                if sc > bestScore then
+                    bestScore = sc
+                    best = {
+                        active        = true,
+                        lane          = info.lane,
+                        tower         = t,
+                        towerLoc      = tLoc,
+                        tier          = tier,
+                        hasSiegeCreep = hasSiegeCreep,
+                        towerPower    = towerPower,
+                        readyAllies   = readyAllies,
+                        reason        = reason,
+                    }
+                end
+            end
+        end
+    end
+
+    return best or none
+end
+
 --------------------------------------------------------------------------------
 -- Public API: Evaluate Live Team Macro Strategy State
 --------------------------------------------------------------------------------
@@ -186,6 +341,8 @@ function MS.GetState(team, forceRefresh)
         end
     end
 
+    local siegePush = MS.EvaluateSiegePushWindow(team, posture, aliveAllies, aliveEnemies, enemiesAtBase)
+
     st = {
         updatedAt           = now,
         team                = team,
@@ -202,7 +359,8 @@ function MS.GetState(team, forceRefresh)
         enemyUltsDown       = enemyUlts.down,
         enemyUltsReady      = enemyUlts.ready,
         postFightCall       = postFightCall,
-        rallyLane           = pickBestRallyLane(team),
+        siegePush           = siegePush,
+        rallyLane           = (siegePush and siegePush.active and siegePush.lane) or pickBestRallyLane(team),
     }
     teamStates[team] = st
     return st
@@ -229,6 +387,20 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
     elseif st.postFightCall == "roshan" then
         -- Don't split-push while team is rallying Roshan!
         d = math.min(d, 0.45)
+    end
+
+    -- Coordinated Early/Mid Tower Economy Push (paired with Siege Creep OR high tower damage!)
+    if st.siegePush and st.siegePush.active then
+        if lane == st.siegePush.lane and U.GetHealthPct(bot) >= 0.50 then
+            local distT = st.siegePush.towerLoc and U.Dist2D(bot:GetLocation(), st.siegePush.towerLoc) or 9999
+            if distT <= 3800 then
+                local boost = st.siegePush.hasSiegeCreep and 0.82 or 0.78
+                return math.min(0.86, math.max(d + 0.16, boost))
+            end
+        elseif lane ~= st.siegePush.lane then
+            -- Keep teammates grouped on the chosen siege lane instead of splitting 1-1-1!
+            d = math.max(0.0, d - 0.08)
+        end
     end
 
     -- Check if pushing this lane is a High-Ground (Tier 3) siege

@@ -131,12 +131,13 @@ function Mock.InstallGlobals()
     PURCHASE_ITEM_SUCCESS = 0
     PURCHASE_ITEM_OUT_OF_STOCK = 1
 
-    UNIT_LIST_ALL          = 0
-    UNIT_LIST_ALLIED_HEROES= 1
-    UNIT_LIST_ENEMY_HEROES = 2
-    UNIT_LIST_ENEMY_CREEPS = 4
-    UNIT_LIST_ALLIED_WARDS = 10
-    UNIT_LIST_ENEMY_WARDS  = 11
+    UNIT_LIST_ALL           = 0
+    UNIT_LIST_ALLIED_HEROES = 1
+    UNIT_LIST_ENEMY_HEROES  = 2
+    UNIT_LIST_ALLIED_CREEPS = 3
+    UNIT_LIST_ENEMY_CREEPS  = 4
+    UNIT_LIST_ALLIED_WARDS  = 10
+    UNIT_LIST_ENEMY_WARDS   = 11
 
     -- Vector Constructor
     function Vector(x, y, z)
@@ -311,6 +312,10 @@ function Mock.InstallGlobals()
         elseif listType == UNIT_LIST_ALLIED_HEROES then
             for _, h in ipairs(Mock.world.heroes) do
                 if h:GetTeam() == myTeam and h:IsAlive() then table.insert(res, h) end
+            end
+        elseif listType == UNIT_LIST_ALLIED_CREEPS then
+            for _, c in ipairs(Mock.world.creeps) do
+                if c:GetTeam() == myTeam and c:IsAlive() then table.insert(res, c) end
             end
         elseif listType == UNIT_LIST_ENEMY_CREEPS then
             for _, c in ipairs(Mock.world.creeps) do

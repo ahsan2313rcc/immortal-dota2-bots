@@ -1688,6 +1688,106 @@ assertTrue(swapPick ~= nil and swapPick.item == "item_monkey_king_bar" and swapP
 assertEq(#slotCarry.purchaseListInReverseOrder, 4, "AdaptiveItems preserves exact 4-item remaining queue length via slot swap")
 end
 
+--------------------------------------------------------------------------------
+-- 24. Math-Driven 3s Retreat TP & Siege-Creep Group Tower Push
+--------------------------------------------------------------------------------
+do
+section("24. Math-Driven 3s Retreat TP & Siege-Creep Group Tower Push")
+local SV = require(GetScriptDirectory() .. "/ImmortalAI/survival")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local H  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+EI.ResetForTest(); MS.ResetForTest(); H.ResetCacheForTest()
+
+Mock.world.gameTime = 900; Mock.world.dotaTime = 900
+local tpScroll = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true })
+local escHero = Mock.NewUnit({
+    name = "npc_dota_hero_sniper", team = TEAM_RADIANT, pid = 1, level = 11,
+    hp = 950, maxHp = 1100, ms = 320, loc = Vector(1500, 1500, 128), mode = BOT_MODE_RETREAT,
+    items = { [15] = tpScroll },
+})
+local lionStun = Mock.NewAbility({ name = "lion_impale", level = 4, castRange = 650, cooldownReady = true, cdRemaining = 0 })
+local chaser = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 5, level = 10,
+    hp = 1000, maxHp = 1000, ms = 355, attackDmg = 65, attackRange = 600,
+    loc = Vector(1950, 1500, 128), canBeSeen = true,
+    abilities = { lionStun },
+})
+Mock.world.currentBot = escHero
+Mock.world.heroes = { escHero, chaser }
+Mock.world.creeps = {}
+Mock.world.towers = {}
+
+-- 1a. Refuses Retreat TP when enemy has ready TP cancel!
+EI.Update(TEAM_RADIANT, true)
+local tp1 = SV.EvaluateRetreatTP(escHero)
+assertTrue((not tp1.shouldTP) and tp1.reason == "enemy_tp_cancel_ready",
+    "RetreatTP refuses TP when chaser has ready stun/TP cancel")
+
+-- 1b. Now Lion's stun is ON COOLDOWN, Lion is faster (355 vs 320 -> cannot outrun), and Sniper survives 3s dmg!
+lionStun._cooldownReady = false; lionStun._cdRemaining = 10
+Mock.world.gameTime = 902; Mock.world.dotaTime = 902
+H.ResetCacheForTest(); EI.Update(TEAM_RADIANT, true)
+local tp2 = SV.EvaluateRetreatTP(escHero)
+assertTrue(tp2.shouldTP and tp2.reason == "safe_3s_escape_tp",
+    "RetreatTP triggers when enemy has no TP cancel, bot survives 3s dmg, and cannot outrun")
+
+-- 1c. Refuses Retreat TP when 3s incoming damage kills bot during the 3-second channel!
+escHero._hp = 120
+local tp3 = SV.EvaluateRetreatTP(escHero)
+assertTrue((not tp3.shouldTP) and tp3.reason == "dies_during_3s_tp_channel",
+    "RetreatTP refuses TP when 3s incoming damage is lethal during channel")
+
+-- 1d. Refuses Retreat TP when bot can simply OUTRUN a slower enemy (no gap-closer, out of attack range)!
+escHero._hp = 950; escHero._ms = 420
+chaser._ms = 300; chaser._attackRange = 150; chaser._loc = Vector(2250, 1500, 128)
+H.ResetCacheForTest(); EI.Update(TEAM_RADIANT, true)
+local tp4 = SV.EvaluateRetreatTP(escHero)
+assertTrue((not tp4.shouldTP) and tp4.reason == "can_outrun_save_tp",
+    "RetreatTP saves 100g TP scroll when bot can simply outrun chaser")
+
+-- 2. Coordinated Early/Mid Siege-Creep & Tower-Damage Group Push!
+MS.ResetForTest(); H.ResetCacheForTest()
+Mock.world.gameTime = 620; Mock.world.dotaTime = 620 -- 10:20 catapult wave!
+local direMidT1 = Mock.NewUnit({
+    name = "dota_badguys_tower1_mid", team = TEAM_DIRE, isHero = false, isTower = true, isBuilding = true,
+    hp = 1600, maxHp = 1800, loc = Vector(600, 500, 128),
+})
+local direMidT2 = Mock.NewUnit({
+    name = "dota_badguys_tower2_mid", team = TEAM_DIRE, isHero = false, isTower = true, isBuilding = true,
+    hp = 2500, maxHp = 2500, loc = Vector(2600, 2100, 128),
+})
+Mock.world.towers = {
+    [TEAM_DIRE] = { [TOWER_MID_1] = direMidT1, [TOWER_MID_2] = direMidT2 },
+    [TEAM_RADIANT] = {},
+}
+local pAlly1 = Mock.NewUnit({ name = "npc_dota_hero_dragon_knight", team = TEAM_RADIANT, pid = 1, hp = 1200, maxHp = 1200, loc = Vector(-200, -100, 128) })
+local pAlly2 = Mock.NewUnit({ name = "npc_dota_hero_shadow_shaman", team = TEAM_RADIANT, pid = 4, hp = 800,  maxHp = 800,  loc = Vector(-300, -150, 128) })
+local pAlly3 = Mock.NewUnit({ name = "npc_dota_hero_lion",          team = TEAM_RADIANT, pid = 3, hp = 800,  maxHp = 800,  loc = Vector(-400, -200, 128) })
+local siegeCreep = Mock.NewUnit({
+    name = "npc_dota_creep_goodguys_siege", team = TEAM_RADIANT, isHero = false,
+    hp = 900, maxHp = 900, loc = Vector(100, 100, 128),
+})
+Mock.world.currentBot = pAlly1
+Mock.world.heroes = { pAlly1, pAlly2, pAlly3 }
+Mock.world.creeps = { siegeCreep }
+local sp = MS.EvaluateSiegePushWindow(TEAM_RADIANT, "EVEN", 5, 5, 0)
+assertTrue(sp.active and sp.lane == LANE_MID and sp.hasSiegeCreep and sp.reason == "siege_creep_tower_push",
+    "MacroStrategy calls coordinated Siege-Creep group push on Mid T1")
+
+local midPushD = MS.AdjustPushDesire(pAlly1, LANE_MID, 0.35)
+assertTrue(midPushD >= 0.80, "AdjustPushDesire boosts Mid push (>=0.80) so teammates gang up behind Catapult")
+
+-- Without a siege creep AND without high tower-melt damage (low-push heroes), should NOT force group push!
+local lowP1 = Mock.NewUnit({ name = "npc_dota_hero_puck", team = TEAM_RADIANT, pid = 1, hp = 900, maxHp = 900, attackDmg = 60, loc = Vector(-200, -100, 128) })
+local lowP2 = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 3, hp = 800, maxHp = 800, attackDmg = 55, loc = Vector(-300, -150, 128) })
+Mock.world.heroes = { lowP1, lowP2 }
+Mock.world.creeps = {}
+H.ResetCacheForTest()
+local spNo = MS.EvaluateSiegePushWindow(TEAM_RADIANT, "EVEN", 5, 5, 0)
+assertTrue(not spNo.active, "MacroStrategy refuses early tower group-push without siege creep or tower-melt damage")
+end
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))
