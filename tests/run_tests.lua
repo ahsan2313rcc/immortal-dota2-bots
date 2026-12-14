@@ -2253,6 +2253,275 @@ assertTrue(hasRec(oRecsJump, "item_aeon_disk") and hasRec(oRecsJump, "item_glimm
     "Oracle builds Aeon Disk + Glimmer Cape vs jump assassins (PA/Storm) so he never dies before ult")
 end)()
 
+--------------------------------------------------------------------------------
+-- 28. Extended Signature Hero Mastery (+15 Heroes -> 21 Total Across Pos 1-5)
+--------------------------------------------------------------------------------
+print("\n=== 28. Extended Signature Hero Mastery (+15 Heroes -> 21 Total) ===")
+;(function()
+local HM    = require(GetScriptDirectory() .. "/ImmortalAI/hero_mastery")
+local CC    = require(GetScriptDirectory() .. "/ImmortalAI/combo_coordinator")
+local EI    = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local MS    = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local Draft = require(GetScriptDirectory() .. "/ImmortalAI/draft_engine")
+HM.ResetForTest()
+CC.ResetForTest()
+
+local function hasRec(recs, itemName)
+    for i = 1, #(recs or {}) do
+        if recs[i].item == itemName then return true end
+    end
+    return false
+end
+
+-- Verify 21 total mastered heroes + Draft Engine comfort bonus (+1.6)
+local allMastered = HM.GetMasteredHeroes()
+local mCount = 0
+for _ in pairs(allMastered) do mCount = mCount + 1 end
+assertTrue(mCount == 21, "Hero Mastery Engine tracks all 21 mastered heroes (6 core + 15 extended)")
+
+local extList = {
+    "npc_dota_hero_faceless_void", "npc_dota_hero_phantom_assassin", "npc_dota_hero_morphling",
+    "npc_dota_hero_storm_spirit", "npc_dota_hero_queenofpain", "npc_dota_hero_invoker",
+    "npc_dota_hero_tidehunter", "npc_dota_hero_legion_commander", "npc_dota_hero_slardar",
+    "npc_dota_hero_earthshaker", "npc_dota_hero_lion", "npc_dota_hero_rubick",
+    "npc_dota_hero_dazzle", "npc_dota_hero_shadow_shaman", "npc_dota_hero_winter_wyvern",
+}
+local all15Flagged = true
+for i = 1, #extList do
+    if not HM.IsMasteredHero(extList[i]) then all15Flagged = false end
+end
+assertTrue(all15Flagged, "All 15 extended heroes are registered in HM.IsMasteredHero")
+
+local _, voidDraftBd = Draft.ScoreCandidate({ cand = "npc_dota_hero_faceless_void", posIndex = 1 })
+assertTrue(voidDraftBd and voidDraftBd.mastery == 1.6,
+    "Draft engine awards +1.6 mastery comfort bonus to newly mastered heroes in natural role")
+
+Mock.world.dotaTime = 1800
+MS.GetState(TEAM_RADIANT).posture = "EVEN"
+
+local e1 = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 5, level = 14, hp = 1200, maxHp = 1400, loc = Vector(1400, 1000, 128), canBeSeen = true })
+local e2 = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 6, level = 14, hp = 1100, maxHp = 1300, loc = Vector(1500, 1020, 128), canBeSeen = true })
+local allyMelee = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 2, level = 14, hp = 1600, maxHp = 1800, loc = Vector(1100, 1000, 128), attackRange = 150 })
+
+-- 1. FACELESS VOID: 2s Time Walk burst undo + Anti-Grief Chrono + Manta/Refresher items
+local twAb = Mock.NewAbility({ name = "faceless_void_time_walk", level = 4, cooldownReady = true })
+local chAb = Mock.NewAbility({ name = "faceless_void_chronosphere", level = 2, cooldownReady = true })
+local voidBot = Mock.NewUnit({ name = "npc_dota_hero_faceless_void", team = TEAM_RADIANT, pid = 0, level = 15, hp = 1800, maxHp = 1800, loc = Vector(1000, 1000, 128), abilities = { twAb, chAb } })
+Mock.world.currentBot = voidBot
+Mock.world.heroes = { voidBot, allyMelee, e1, e2 }
+HM.ExecuteMasteryMechanics(voidBot) -- seed HP history at 1800
+Mock.world.dotaTime = 1801
+voidBot._hp = 1100 -- took 700 burst (>28% maxHp in 1s!)
+local uV1, aV1 = HM.ExecuteMasteryMechanics(voidBot)
+assertTrue(uV1 and aV1 == "void_time_walk_burst_undo", "Faceless Void triggers Time Walk to undo >28% HP burst taken in 2s")
+twAb._cooldownReady = false
+voidBot._hp = 1600; voidBot._loc = Vector(1100, 1000, 128)
+allyMelee._loc = Vector(1050, 1000, 128) -- safely outside shifted Chrono center!
+local uV2, aV2 = HM.ExecuteMasteryMechanics(voidBot)
+assertTrue(uV2 and aV2 == "void_antigrief_chronosphere", "Faceless Void drops Anti-Grief Chronosphere onto 2-enemy cluster")
+local vRecs = HM.EvaluateMasteryItems(voidBot, 1, { npc_dota_hero_silencer = true, npc_dota_hero_oracle = true }, {})
+assertTrue(hasRec(vRecs, "item_manta") and hasRec(vRecs, "item_nullifier") and hasRec(vRecs, "item_refresher"),
+    "Faceless Void builds Manta vs silence, Nullifier vs Oracle, and late Refresher")
+
+-- 2. PHANTOM ASSASSIN: Phantom Strike Assassinate + BF (even) vs Deso (behind)
+local psAb = Mock.NewAbility({ name = "phantom_assassin_phantom_strike", level = 4, cooldownReady = true })
+local paBot = Mock.NewUnit({ name = "npc_dota_hero_phantom_assassin", team = TEAM_RADIANT, pid = 0, level = 14, hp = 1500, maxHp = 1500, loc = Vector(1050, 1000, 128), abilities = { psAb } })
+Mock.world.currentBot = paBot
+Mock.world.heroes = { paBot, allyMelee, e1 }
+local uPA, aPA = HM.ExecuteMasteryMechanics(paBot)
+assertTrue(uPA and aPA == "pa_phantom_strike_assassinate", "Phantom Assassin jumps squishy target with Phantom Strike")
+MS.GetState(TEAM_RADIANT).posture = "BEHIND"
+local paBehind = HM.EvaluateMasteryItems(paBot, 1, { npc_dota_hero_lina = true }, {})
+MS.GetState(TEAM_RADIANT).posture = "EVEN"
+local paEven = HM.EvaluateMasteryItems(paBot, 1, { npc_dota_hero_phantom_lancer = true }, {})
+assertTrue(hasRec(paBehind, "item_desolator") and hasRec(paEven, "item_bfury"),
+    "PA adapts: Desolator fast tempo from behind, Battle Fury vs illusions/even")
+
+-- 3. MORPHLING: Clutch STR Shift on low HP/danger
+local mStrAb = Mock.NewAbility({ name = "morphling_morph_str", level = 4, cooldownReady = true })
+mStrAb.GetToggleState = function() return false end
+local morphBot = Mock.NewUnit({ name = "npc_dota_hero_morphling", team = TEAM_RADIANT, pid = 0, level = 14, hp = 500, maxHp = 1400, loc = Vector(1100, 1000, 128), abilities = { mStrAb } })
+Mock.world.currentBot = morphBot
+Mock.world.heroes = { morphBot, e1 }
+local uMo, aMo = HM.ExecuteMasteryMechanics(morphBot)
+assertTrue(uMo and aMo == "morph_clutch_shift_str_on", "Morphling shifts Strength immediately when low HP in danger")
+
+-- 4. STORM SPIRIT: Electric Vortex lockdown + Ball Lightning dodge
+local ballAb = Mock.NewAbility({ name = "storm_spirit_ball_lightning", level = 2, cooldownReady = true })
+local vortAb = Mock.NewAbility({ name = "storm_spirit_electric_vortex", level = 4, cooldownReady = true })
+local stormBot = Mock.NewUnit({ name = "npc_dota_hero_storm_spirit", team = TEAM_RADIANT, pid = 1, level = 14, hp = 400, maxHp = 1400, mana = 900, maxMana = 1500, loc = Vector(1150, 1000, 128), abilities = { ballAb, vortAb } })
+Mock.world.currentBot = stormBot
+Mock.world.heroes = { stormBot, e1 }
+local uSt1, aSt1 = HM.ExecuteMasteryMechanics(stormBot)
+assertTrue(uSt1 and aSt1 == "storm_ball_dodge_or_escape", "Storm Spirit escapes low-HP danger with Ball Lightning")
+stormBot._hp = 1300; ballAb._cooldownReady = false
+CC.ResetForTest()
+local uSt2, aSt2 = HM.ExecuteMasteryMechanics(stormBot)
+assertTrue(uSt2 and aSt2 == "storm_vortex_lockdown", "Storm Spirit locks down nearby enemy with Electric Vortex")
+
+-- 5. QUEEN OF PAIN: Multi-enemy Sonic Wave + Eul's vs Silence
+local swAb = Mock.NewAbility({ name = "queenofpain_sonic_wave", level = 2, cooldownReady = true })
+local qopBot = Mock.NewUnit({ name = "npc_dota_hero_queenofpain", team = TEAM_RADIANT, pid = 1, level = 14, hp = 1300, maxHp = 1300, loc = Vector(1100, 1000, 128), abilities = { swAb } })
+Mock.world.currentBot = qopBot
+Mock.world.heroes = { qopBot, e1, e2 }
+local uQop, aQop = HM.ExecuteMasteryMechanics(qopBot)
+assertTrue(uQop and aQop == "qop_multi_sonic_wave", "Queen of Pain blasts >=2 clustered enemies with Pure Sonic Wave")
+local qopRecs = HM.EvaluateMasteryItems(qopBot, 2, { npc_dota_hero_silencer = true }, {})
+assertTrue(hasRec(qopRecs, "item_cyclone"), "Queen of Pain builds Eul's vs silence catch")
+
+-- 6. INVOKER: Global Sun Strike onto stunned enemy across map + Ghost Walk escape
+Mock.world.dotaTime = 1802
+local ssAb = Mock.NewAbility({ name = "invoker_sun_strike", level = 4, cooldownReady = true })
+local gwAb = Mock.NewAbility({ name = "invoker_ghost_walk", level = 4, cooldownReady = true })
+local invBot = Mock.NewUnit({ name = "npc_dota_hero_invoker", team = TEAM_RADIANT, pid = 1, level = 15, hp = 1400, maxHp = 1400, loc = Vector(-3000, -3000, 128), abilities = { ssAb, gwAb } })
+local stunnedFar = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 5, level = 14, hp = 500, maxHp = 1400, loc = Vector(4000, 4000, 128), canBeSeen = true, stunned = true })
+Mock.world.currentBot = invBot
+Mock.world.heroes = { invBot, stunnedFar }
+local uInv1, aInv1 = HM.ExecuteMasteryMechanics(invBot)
+assertTrue(uInv1 and aInv1 == "invoker_global_sun_strike_stunned", "Invoker fires global Sun Strike onto stunned enemy across the map")
+invBot._hp = 350; invBot._loc = Vector(1200, 1000, 128)
+Mock.world.heroes = { invBot, e1 }
+local uInv2, aInv2 = HM.ExecuteMasteryMechanics(invBot)
+assertTrue(uInv2 and aInv2 == "invoker_clutch_ghost_walk_escape", "Invoker escapes at <32% HP with clutch Ghost Walk")
+
+-- 7. TIDEHUNTER: Multi-enemy Ravage + Pipe vs magic / Crimson vs phys
+local ravAb = Mock.NewAbility({ name = "tidehunter_ravage", level = 2, cooldownReady = true })
+local tideBot = Mock.NewUnit({ name = "npc_dota_hero_tidehunter", team = TEAM_RADIANT, pid = 2, level = 14, hp = 2000, maxHp = 2100, loc = Vector(1200, 1000, 128), abilities = { ravAb } })
+Mock.world.currentBot = tideBot
+Mock.world.heroes = { tideBot, allyMelee, e1, e2 }
+local uTide, aTide = HM.ExecuteMasteryMechanics(tideBot)
+assertTrue(uTide and aTide == "tide_multi_ravage", "Tidehunter casts multi-enemy Ravage with allies ready to follow up")
+local tMagic = HM.EvaluateMasteryItems(tideBot, 3, { npc_dota_hero_zuus = true, npc_dota_hero_lina = true }, {})
+local tPhys  = HM.EvaluateMasteryItems(tideBot, 3, { npc_dota_hero_sniper = true, npc_dota_hero_drow_ranger = true }, {})
+assertTrue(hasRec(tMagic, "item_pipe") and hasRec(tPhys, "item_crimson_guard"),
+    "Tidehunter adapts aura: Pipe vs magic, Crimson Guard vs physical carries")
+
+-- 8. LEGION COMMANDER: Linken's break -> PTA -> Blade Mail -> Duel + Ally Strong Dispel
+local ptaAb  = Mock.NewAbility({ name = "legion_commander_press_the_attack", level = 4, cooldownReady = true })
+local duelAb = Mock.NewAbility({ name = "legion_commander_duel", level = 2, cooldownReady = true })
+local lcBM   = Mock.NewAbility({ name = "item_blade_mail", isItem = true, cooldownReady = true })
+local lcHalb = Mock.NewAbility({ name = "item_heavens_halberd", isItem = true, cooldownReady = true })
+local lcBot = Mock.NewUnit({ name = "npc_dota_hero_legion_commander", team = TEAM_RADIANT, pid = 2, level = 14, hp = 1800, maxHp = 1900, loc = Vector(1250, 1000, 128), abilities = { ptaAb, duelAb }, items = { [0] = lcBM, [1] = lcHalb } })
+local linkenEnemy = Mock.NewUnit({ name = "npc_dota_hero_morphling", team = TEAM_DIRE, pid = 5, level = 14, hp = 900, maxHp = 1500, loc = Vector(1450, 1000, 128), canBeSeen = true, modifiers = { { name = "modifier_item_sphere_target" } } })
+Mock.world.currentBot = lcBot
+Mock.world.heroes = { lcBot, allyMelee, linkenEnemy }
+local uLC1, aLC1 = HM.ExecuteMasteryMechanics(lcBot)
+assertTrue(uLC1 and aLC1 == "lc_break_linkens_before_duel", "Legion Commander pops enemy Linken's with Halberd before Dueling")
+linkenEnemy._modifiers = {}
+local uLC2, aLC2 = HM.ExecuteMasteryMechanics(lcBot)
+assertTrue(uLC2 and aLC2 == "lc_pta_before_duel", "Legion Commander pre-buffs Press the Attack before Duel")
+table.insert(lcBot._modifiers, { name = "modifier_legion_commander_press_the_attack" })
+local uLC3, aLC3 = HM.ExecuteMasteryMechanics(lcBot)
+assertTrue(uLC3 and aLC3 == "lc_blademail_before_duel", "Legion Commander pops Blade Mail before Duel")
+table.insert(lcBot._modifiers, { name = "modifier_item_blade_mail_reflect" })
+local uLC4, aLC4 = HM.ExecuteMasteryMechanics(lcBot)
+assertTrue(uLC4 and aLC4 == "lc_execute_duel_combo", "Legion Commander executes Duel once PTA & Blade Mail are active")
+
+-- 9. SLARDAR: Corrosive Haze on Roshan!
+local hazeAb = Mock.NewAbility({ name = "slardar_amplify_damage", level = 2, cooldownReady = true })
+local slarBot = Mock.NewUnit({ name = "npc_dota_hero_slardar", team = TEAM_RADIANT, pid = 2, level = 14, hp = 1700, maxHp = 1800, loc = Vector(-2900, 2300, 128), abilities = { hazeAb } })
+local roshUnit = Mock.NewUnit({ name = "npc_dota_roshan", team = TEAM_NEUTRAL, hp = 7000, maxHp = 8000, loc = Vector(-2984, 2349, 128), isHero = false })
+slarBot.GetNearbyNeutralCreeps = function() return { roshUnit } end
+Mock.world.currentBot = slarBot
+Mock.world.heroes = { slarBot }
+local uSlar, aSlar = HM.ExecuteMasteryMechanics(slarBot)
+assertTrue(uSlar and aSlar == "slardar_haze_roshan", "Slardar immediately applies Corrosive Haze onto Roshan")
+
+-- 10. EARTHSHAKER: Echo Slam on cluster + Enchant Totem Aftershock Chain
+local echoAb  = Mock.NewAbility({ name = "earthshaker_echo_slam", level = 2, cooldownReady = true })
+local totemAb = Mock.NewAbility({ name = "earthshaker_enchant_totem", level = 4, cooldownReady = true })
+local esBot = Mock.NewUnit({ name = "npc_dota_hero_earthshaker", team = TEAM_RADIANT, pid = 3, level = 14, hp = 1500, maxHp = 1600, loc = Vector(1350, 1000, 128), abilities = { echoAb, totemAb } })
+Mock.world.currentBot = esBot
+Mock.world.heroes = { esBot, allyMelee, e1, e2 }
+CC.ResetForTest()
+local uES1, aES1 = HM.ExecuteMasteryMechanics(esBot)
+assertTrue(uES1 and aES1 == "es_echo_slam_execute", "Earthshaker casts Echo Slam onto >=2 enemy cluster")
+echoAb._cooldownReady = false; CC.ResetForTest()
+e1._loc = Vector(1450, 1000, 128)
+local uES2, aES2 = HM.ExecuteMasteryMechanics(esBot)
+assertTrue(uES2 and aES2 == "es_totem_aftershock_chain", "Earthshaker chains Enchant Totem Aftershock stun onto nearby enemy")
+
+-- 11. LION: Mana Drain Linken's break -> 0-castpoint Hex first -> Finger execute
+local drainAb  = Mock.NewAbility({ name = "lion_mana_drain", level = 4, cooldownReady = true })
+local lHexAb   = Mock.NewAbility({ name = "lion_voodoo", level = 4, cooldownReady = true })
+local fingerAb = Mock.NewAbility({ name = "lion_finger_of_death", level = 2, cooldownReady = true })
+local lionBot = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 3, level = 12, hp = 1000, maxHp = 1100, loc = Vector(1200, 1000, 128), abilities = { drainAb, lHexAb, fingerAb } })
+linkenEnemy._modifiers = { { name = "modifier_item_sphere_target" } }
+Mock.world.currentBot = lionBot
+Mock.world.heroes = { lionBot, linkenEnemy }
+CC.ResetForTest()
+local uLi1, aLi1 = HM.ExecuteMasteryMechanics(lionBot)
+assertTrue(uLi1 and aLi1 == "lion_mana_drain_break_linkens", "Lion breaks enemy Linken's Sphere with Mana Drain before burning Hex/Finger")
+linkenEnemy._modifiers = {}
+local uLi2, aLi2 = HM.ExecuteMasteryMechanics(lionBot)
+assertTrue(uLi2 and aLi2 == "lion_instant_hex_first", "Lion opens with instant 0-castpoint Hex before Earth Spike")
+lHexAb._cooldownReady = false; linkenEnemy._hp = 450
+local uLi3, aLi3 = HM.ExecuteMasteryMechanics(lionBot)
+assertTrue(uLi3 and aLi3 == "lion_finger_of_death_execute", "Lion executes 450 HP enemy cleanly with Finger of Death")
+
+-- 12. RUBICK: Instant Telekinesis + High-Value Spell Steal (Enigma)
+local liftAb  = Mock.NewAbility({ name = "rubick_telekinesis", level = 4, cooldownReady = true })
+local stealAb = Mock.NewAbility({ name = "rubick_spell_steal", level = 2, cooldownReady = true })
+local rubBot = Mock.NewUnit({ name = "npc_dota_hero_rubick", team = TEAM_RADIANT, pid = 3, level = 12, hp = 1000, maxHp = 1100, loc = Vector(1000, 1000, 128), abilities = { liftAb, stealAb } })
+local eEnigma = Mock.NewUnit({ name = "npc_dota_hero_enigma", team = TEAM_DIRE, pid = 6, level = 14, hp = 1400, maxHp = 1500, loc = Vector(1450, 1000, 128), canBeSeen = true, channeling = true })
+Mock.world.currentBot = rubBot
+Mock.world.heroes = { rubBot, eEnigma }
+CC.ResetForTest()
+local uRu1, aRu1 = HM.ExecuteMasteryMechanics(rubBot)
+assertTrue(uRu1 and aRu1 == "rubick_instant_telekinesis", "Rubick interrupts channeling Enigma instantly with Telekinesis")
+liftAb._cooldownReady = false; eEnigma._channeling = false
+local uRu2, aRu2 = HM.ExecuteMasteryMechanics(rubBot)
+assertTrue(uRu2 and aRu2 == "rubick_high_value_spell_steal", "Rubick prioritizes Spell Steal from Enigma/teamfight ult heroes")
+
+-- 13. DAZZLE: Clutch lethal Shallow Grave -> Immediate Shadow Wave heal
+local graveAb = Mock.NewAbility({ name = "dazzle_shallow_grave", level = 4, cooldownReady = true })
+local sWaveAb = Mock.NewAbility({ name = "dazzle_shadow_wave", level = 4, cooldownReady = true })
+local dazBot = Mock.NewUnit({ name = "npc_dota_hero_dazzle", team = TEAM_RADIANT, pid = 4, level = 12, hp = 950, maxHp = 1000, loc = Vector(1000, 1000, 128), abilities = { graveAb, sWaveAb } })
+local lowAlly = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 13, hp = 280, maxHp = 1800, loc = Vector(1350, 1000, 128) })
+Mock.world.currentBot = dazBot
+Mock.world.heroes = { dazBot, lowAlly, e1 }
+local uDz1, aDz1 = HM.ExecuteMasteryMechanics(dazBot)
+assertTrue(uDz1 and aDz1 == "dazzle_clutch_shallow_grave", "Dazzle casts clutch Shallow Grave on dying 15% HP ally")
+graveAb._cooldownReady = false
+table.insert(lowAlly._modifiers, { name = "modifier_dazzle_shallow_grave" })
+local uDz2, aDz2 = HM.ExecuteMasteryMechanics(dazBot)
+assertTrue(uDz2 and aDz2 == "dazzle_shadow_wave_save_heal", "Dazzle immediately heals Graved ally with Shadow Wave")
+
+-- 14. SHADOW SHAMAN: Instant Hex First + Mass Serpent Wards melting tower
+local sHexAb   = Mock.NewAbility({ name = "shadow_shaman_voodoo", level = 4, cooldownReady = true })
+local sWardsAb = Mock.NewAbility({ name = "shadow_shaman_mass_serpent_ward", level = 2, cooldownReady = true })
+local shamBot = Mock.NewUnit({ name = "npc_dota_hero_shadow_shaman", team = TEAM_RADIANT, pid = 4, level = 12, hp = 950, maxHp = 1000, loc = Vector(1200, 1000, 128), abilities = { sHexAb, sWardsAb } })
+Mock.world.currentBot = shamBot
+Mock.world.heroes = { shamBot, e1 }
+CC.ResetForTest()
+local uSh1, aSh1 = HM.ExecuteMasteryMechanics(shamBot)
+assertTrue(uSh1 and aSh1 == "shaman_instant_hex_first", "Shadow Shaman opens with 0-castpoint Hex first")
+sHexAb._cooldownReady = false
+local eTow = Mock.NewUnit({ name = "npc_dota_badguys_tower1_mid", team = TEAM_DIRE, hp = 1500, maxHp = 1800, loc = Vector(1600, 1000, 128), isHero = false })
+shamBot.GetNearbyTowers = function() return { eTow } end
+local uSh2, aSh2 = HM.ExecuteMasteryMechanics(shamBot)
+assertTrue(uSh2 and aSh2 == "shaman_serpent_wards_melt_tower", "Shadow Shaman drops Mass Serpent Wards onto enemy tower to melt it")
+
+-- 15. WINTER WYVERN: Anti-Grief Winter's Curse (refuses isolated enemy; casts on clustered!) + Physical Cold Embrace
+local embAb   = Mock.NewAbility({ name = "winter_wyvern_cold_embrace", level = 4, cooldownReady = true })
+local curseAb = Mock.NewAbility({ name = "winter_wyvern_winters_curse", level = 2, cooldownReady = true })
+local wwBot = Mock.NewUnit({ name = "npc_dota_hero_winter_wyvern", team = TEAM_RADIANT, pid = 4, level = 12, hp = 1000, maxHp = 1100, loc = Vector(1000, 1000, 128), abilities = { embAb, curseAb } })
+Mock.world.currentBot = wwBot
+Mock.world.heroes = { wwBot, e1 } -- only 1 isolated enemy!
+local uWW0, aWW0 = HM.ExecuteMasteryMechanics(wwBot)
+assertTrue(not uWW0, "Winter Wyvern refuses to grief Winter's Curse onto an isolated enemy with 0 nearby attackers")
+e1._loc = Vector(1400, 1000, 128); e2._loc = Vector(1500, 1020, 128) -- e2 is Sniper (physical carry) right next to e1!
+Mock.world.heroes = { wwBot, e1, e2 }
+CC.ResetForTest()
+local uWW1, aWW1 = HM.ExecuteMasteryMechanics(wwBot)
+assertTrue(uWW1 and aWW1 == "ww_antigrief_winters_curse", "Winter Wyvern casts Winter's Curse when physical carry (Sniper) is beside target")
+curseAb._cooldownReady = false
+lowAlly._hp = 550; lowAlly._modifiers = {} -- 30% HP ally facing Sniper
+Mock.world.heroes = { wwBot, lowAlly, e2 }
+local uWW2, aWW2 = HM.ExecuteMasteryMechanics(wwBot)
+assertTrue(uWW2 and aWW2 == "ww_smart_cold_embrace_save", "Winter Wyvern protects low-HP ally from physical carry with Cold Embrace")
+end)()
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

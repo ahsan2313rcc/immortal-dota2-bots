@@ -1,34 +1,23 @@
 --------------------------------------------------------------------------------
 -- ImmortalAI: Signature Hero Mastery Engine (Detailed Mechanics + Game-Condition Builds)
 --
--- Masters 6 iconic high-skill Dota 2 heroes spanning all 5 positions with true
--- Immortal-level micro combos, defensive reactions, and game-condition itemization:
---   1. Juggernaut   (Pos 1): Spin-TP escape, reactive Spin-dispel/dodge, clean
---                            isolated Omnislash, safe backline Healing Ward;
---                            BF vs Maelstrom/Mjollnir, Nullifier, MKB, Linken's, Aghs.
---   2. Ember Spirit (Pos 2): Sleight->Chains instant root, Sleight projectile dodge,
---                            Safety-Remnant placement & escape, Flame Guard timing;
---                            Eul's/BKB vs silence, Mage Slayer/Gleipnir/Shiva's/Deso.
---   3. Puck         (Pos 2): 0.04s Phase Shift projectile/windup dodge, Phase->Blink
---                            escape, Blink->Waning Rift->Dream Coil + safety Orb;
---                            Witch Blade/Parasma, Eul's/Wind Waker vs silence, Aghs/Hex.
---   4. Mars         (Pos 3): BKB->Blink->Arena->Spear-into-Wall->God's Rebuke combo,
---                            Bulwark toggle vs ranged carries;
---                            Blink/BKB, Pipe vs magic, Crimson/Shiva vs phys, Refresher.
---   5. Axe          (Pos 3): Frame-tight Culling Blade threshold execute (pierces Grave!),
---                            Blink->Blade Mail->Berserker's Call on BKB carries & clusters;
---                            Blade Mail/Blink, Shroud/Pipe vs magic, Crimson/Shiva vs phys.
---   6. Oracle       (Pos 5): Lethal False Promise + 2x Purifying Flames heal stacking,
---                            Fate's Edict magic-save on allies & disarm on enemy carries,
---                            Fortune's End buff-purge / ally-dispel / anti-grief E->Q;
---                            Locket/Glimmer/Force, Aeon vs jump, Greaves, Lotus.
+-- Masters 21 iconic Dota 2 heroes spanning all 5 positions (6 core in this file +
+-- 15 extended in hero_mastery_ext.lua) with true Immortal-level micro combos,
+-- defensive reactions, and game-condition itemization:
+--   Core 6: Juggernaut, Ember Spirit, Puck, Mars, Axe, Oracle
+--   Ext 15: Faceless Void, Phantom Assassin, Morphling (Pos 1);
+--           Storm Spirit, Queen of Pain, Invoker (Pos 2);
+--           Tidehunter, Legion Commander, Slardar (Pos 3);
+--           Earthshaker, Lion, Rubick (Pos 4);
+--           Dazzle, Shadow Shaman, Winter Wyvern (Pos 5).
 --------------------------------------------------------------------------------
 
-local U  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
-local CM = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
-local CC = require(GetScriptDirectory() .. "/ImmortalAI/combo_coordinator")
-local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
-local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local U   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+local CM  = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
+local CC  = require(GetScriptDirectory() .. "/ImmortalAI/combo_coordinator")
+local EI  = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local HME = require(GetScriptDirectory() .. "/ImmortalAI/hero_mastery_ext")
 
 local HM = {}
 
@@ -52,6 +41,11 @@ local MASTERED_HEROES = {
     npc_dota_hero_axe          = { role = 3, label = "Axe" },
     npc_dota_hero_oracle       = { role = 5, label = "Oracle" },
 }
+if HME and HME.MASTERED_HEROES then
+    for k, v in pairs(HME.MASTERED_HEROES) do
+        MASTERED_HEROES[k] = v
+    end
+end
 
 -- BKB-piercing disables that can cancel Juggernaut Spin-TP!
 local BKB_PIERCE_CANCEL_HEROES = setOf({
@@ -130,6 +124,7 @@ local masteryMem = {} -- per-bot short-term combo state (e.g. spinTP time, arena
 
 function HM.ResetForTest()
     masteryMem = {}
+    if HME and HME.ResetForTest then HME.ResetForTest() end
 end
 
 local function getMem(bot)
@@ -233,6 +228,9 @@ function HM.EvaluateMasteryItems(bot, posRole, enemyHeroes, itemCounts)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return {} end
     local name = bot:GetUnitName() or ""
     if not MASTERED_HEROES[name] then return {} end
+    if HME and HME.MASTERED_HEROES and HME.MASTERED_HEROES[name] then
+        return HME.EvaluateMasteryItems(bot, posRole, enemyHeroes, itemCounts)
+    end
 
     local team = bot:GetTeam()
     local st = MS.GetState(team)
@@ -1000,6 +998,8 @@ function HM.ExecuteMasteryMechanics(bot)
         return executeAxe(bot)
     elseif name == "npc_dota_hero_oracle" then
         return executeOracle(bot)
+    elseif HME and HME.MASTERED_HEROES and HME.MASTERED_HEROES[name] then
+        return HME.ExecuteMasteryMechanics(bot)
     end
     return false, nil
 end

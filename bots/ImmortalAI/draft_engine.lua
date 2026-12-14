@@ -454,7 +454,7 @@ function DE.ScoreCandidate(ctx)
     local isWeak          = ctx.isWeak or false
     local OHA_WEAK_OR_BUGGY = {
         npc_dota_hero_chen = 5.5, npc_dota_hero_visage = 4.5, npc_dota_hero_tinker = 5.0,
-        npc_dota_hero_morphling = 4.5, npc_dota_hero_lone_druid = 5.5, npc_dota_hero_wisp = 5.5,
+        npc_dota_hero_lone_druid = 5.5, npc_dota_hero_wisp = 5.5,
         npc_dota_hero_elder_titan = 4.0, npc_dota_hero_dark_willow = 3.5, npc_dota_hero_hoodwink = 3.5,
         npc_dota_hero_muerta = 3.5, npc_dota_hero_marci = 3.5, npc_dota_hero_primal_beast = 3.5,
         npc_dota_hero_keeper_of_the_light = 3.5, npc_dota_hero_phoenix = 3.5,
@@ -793,12 +793,13 @@ function DE.ScoreCandidate(ctx)
         end
     end
 
-    -- Modest comfort bonus (+1.6) for Signature Mastered Heroes when in their natural role
+    -- Modest comfort bonus (+1.6) for all 21 Signature Mastered Heroes when in their natural role
     local masteryBonus = 0
-    if posWeight >= 40 and (cand == "npc_dota_hero_juggernaut" or cand == "npc_dota_hero_ember_spirit"
-        or cand == "npc_dota_hero_puck" or cand == "npc_dota_hero_mars"
-        or cand == "npc_dota_hero_axe" or cand == "npc_dota_hero_oracle") then
-        masteryBonus = 1.6
+    if posWeight >= 40 then
+        local okHM, HM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_mastery")
+        if okHM and HM and HM.IsMasteredHero and HM.IsMasteredHero(cand) then
+            masteryBonus = 1.6
+        end
     end
     breakdown.mastery = masteryBonus
 
