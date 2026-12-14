@@ -2,7 +2,13 @@ local J = require( GetScriptDirectory()..'/FunLib/jmz_func')
 local Customize = require( GetScriptDirectory()..'/Customize/general' )
 local okPlaymaking, Playmaking = pcall(require, GetScriptDirectory()..'/ImmortalAI/playmaking')
 if not okPlaymaking then Playmaking = nil end
+local okSmoke, ImmortalSmoke = pcall(require, GetScriptDirectory()..'/ImmortalAI/fow_and_smoke')
+if not okSmoke then ImmortalSmoke = nil end
+local okObj, ImmortalObj = pcall(require, GetScriptDirectory()..'/ImmortalAI/farming_and_objectives')
+if not okObj then ImmortalObj = nil end
 local bUseImmortalPlay = false
+local immortalSmokeDir = nil
+local immortalObjDir   = nil
 
 local bot = GetBot()
 local botName = bot:GetUnitName()
@@ -148,6 +154,28 @@ function GetDesireHelper()
 	-- 	bot:SetTarget( nAttackTarget )
 	-- end
 
+	immortalSmokeDir = nil
+	immortalObjDir   = nil
+	bUseImmortalPlay = false
+
+	-- Coordinated 3-4 Man Smoke-Gank Rally (Item-Timing / Playmaker Ult / Comeback Smoke!)
+	if ImmortalSmoke and ImmortalSmoke.GetSmokeDirective then
+		local okS, sDir = pcall(ImmortalSmoke.GetSmokeDirective, bot)
+		if okS and sDir and sDir.active and sDir.desire > 0 then
+			immortalSmokeDir = sDir
+			return Clamp(sDir.desire, 0, 0.94)
+		end
+	end
+
+	-- Secondary Map Objectives (Tormentor 15:00+, Shrines of Wisdom 7:00, Healing Lotus 3:00!)
+	if ImmortalObj and ImmortalObj.EvaluateObjectiveRoam then
+		local okO, oDir = pcall(ImmortalObj.EvaluateObjectiveRoam, bot)
+		if okO and oDir and oDir.active and oDir.desire > 0 then
+			immortalObjDir = oDir
+			return Clamp(oDir.desire, 0, 0.88)
+		end
+	end
+
 	if Playmaking and Playmaking.Evaluate then
 		local okP, pmDesire = pcall(Playmaking.Evaluate, bot, J.GetPosition(bot))
 		if okP and type(pmDesire) == "number" and pmDesire > 0 then
@@ -155,13 +183,30 @@ function GetDesireHelper()
 			return Clamp(pmDesire, 0, 0.96)
 		end
 	end
-	bUseImmortalPlay = false
 
 	return BOT_MODE_DESIRE_NONE
 end
 
 function Think()
     if J.CanNotUseAction(bot) then return end
+
+	if immortalSmokeDir and ImmortalSmoke and ImmortalSmoke.ExecuteSmokeDirective then
+		local okES, didSmoke = pcall(ImmortalSmoke.ExecuteSmokeDirective, bot, immortalSmokeDir)
+		if okES and didSmoke then return end
+	end
+
+	if immortalObjDir and immortalObjDir.active and immortalObjDir.loc then
+		local dist = GetUnitToLocationDistance(bot, immortalObjDir.loc)
+		if immortalObjDir.kind == "tormentor" and dist <= 650 then
+			local neutrals = bot:GetNearbyNeutralCreeps(750) or {}
+			if J.IsValid(neutrals[1]) then
+				bot:Action_AttackUnit(neutrals[1], true)
+				return
+			end
+		end
+		bot:Action_MoveToLocation(immortalObjDir.loc)
+		return
+	end
 
 	if bUseImmortalPlay and Playmaking and Playmaking.Execute then
 		local okE, didPlay = pcall(Playmaking.Execute, bot)

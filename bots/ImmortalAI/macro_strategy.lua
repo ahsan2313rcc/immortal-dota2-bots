@@ -11,7 +11,8 @@
 --   * DEFEND_BASE : All-hands high-ground defense behind Tier 3 / Barracks.
 --------------------------------------------------------------------------------
 
-local U = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+local U   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
 
 local MS = {}
 
@@ -196,6 +197,7 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
     if not U.IsValidUnit(bot) then return baseDesire or 0 end
     local team = bot:GetTeam()
     local st = MS.GetState(team)
+    local timing = HMP.UpdateAndGetTimingState(bot)
     local d = baseDesire or 0
 
     -- Never push lanes while our own base is under siege!
@@ -208,6 +210,20 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
     local t2Id = (lane == LANE_TOP and TOWER_TOP_2) or (lane == LANE_MID and TOWER_MID_2) or TOWER_BOT_2
     local t2Alive = GetTower and U.IsValidUnit(GetTower(enemyTeam, t2Id)) or false
     local isHighGroundSiege = not t2Alive
+
+    -- Item-Timing Discipline: if within 650g of a major spike item and enemies aren't wiped,
+    -- finish the item safely instead of forcing a risky mid-game push!
+    if timing.holdForTiming and (st.aliveAllies - st.aliveEnemies) < 2 and not st.hasAegis then
+        d = math.min(d, 0.32)
+    end
+
+    -- Active 90s Item-Timing Power Spike (e.g. Carry BKB / Offlane Blink / Desolator):
+    -- Force the rally lane to convert our power spike into Towers & map control!
+    if timing.teamSpikeActive and lane == st.rallyLane then
+        if (not isHighGroundSiege) or st.canSiegeHighGround then
+            d = math.max(d, 0.72) + 0.08 * timing.spikeWeight
+        end
+    end
 
     if st.posture == "DOMINATING" then
         -- Playing From Advantage: Press the rally lane & convert won fights into objectives!

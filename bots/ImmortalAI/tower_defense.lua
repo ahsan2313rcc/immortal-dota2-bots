@@ -13,6 +13,7 @@
 local U   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
 local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
 local TFC = require(GetScriptDirectory() .. "/ImmortalAI/teamfight_and_chase")
+local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
 
 local TD = {}
 
@@ -188,8 +189,27 @@ function TD.ExecuteDefense(bot, lane, plan)
         end
     end
 
-    -- Safe High-Ground Anchor BEHIND the tower (toward our Ancient/Fountain!)
-    local safeAnchor = U.PointTowards(sLoc, fountain, (plan.tier >= 3) and 380 or 300)
+    -- Hero-Specific High-Ground Defense Anchor:
+    --   * waveclear_defender    (KotL, Sniper, Lina, Jakiro, Medusa, Bex): hold deep 520u behind T3 nuking waves!
+    --   * counter_init_defender (Enigma, ES, Tide, Magnus, Mars, WW, Largo): stage off-angle behind T3 for 3-man counter-init!
+    --   * frontline_defender    : anchor 260u behind T3 protecting ranged backliners!
+    local prof = HMP.GetProfile(bot)
+    local backDist = (plan.tier >= 3) and 380 or 300
+    if prof.defendStyle == "waveclear_defender" then
+        backDist = (plan.tier >= 3) and 520 or 420
+    elseif prof.defendStyle == "frontline_defender" then
+        backDist = (plan.tier >= 3) and 260 or 220
+    end
+    local safeAnchor = U.PointTowards(sLoc, fountain, backDist)
+    if prof.defendStyle == "counter_init_defender" and plan.tier >= 3 then
+        -- Perpendicular off-angle behind high ground so enemy initiation can't catch us alongside our carry!
+        local dx = fountain.x - sLoc.x
+        local dy = fountain.y - sLoc.y
+        local len = math.sqrt(dx * dx + dy * dy)
+        if len > 1 then
+            safeAnchor = Vector(safeAnchor.x - (dy / len) * 280, safeAnchor.y + (dx / len) * 280, safeAnchor.z or 256)
+        end
+    end
 
     -- Walk to defense anchor first if far away
     if U.Dist2D(bLoc, sLoc) > 1250 then
@@ -198,12 +218,15 @@ function TD.ExecuteDefense(bot, lane, plan)
     end
 
     -- 3. HIGH-GROUND DISCIPLINE: Clear enemy lane/siege creeps FIRST to activate Backdoor Protection!
+    -- Waveclear defenders ALWAYS prioritize clearing waves even on Tier 2!
     local enemyCreeps = bot:GetNearbyLaneCreeps(1150, true) or {}
-    if plan.tier >= 3 and #enemyCreeps >= 1 and (plan.eNear >= 2 or st.posture == "DEFEND_BASE") then
+    local shouldPrioritizeWave = (plan.tier >= 3 and (plan.eNear >= 2 or st.posture == "DEFEND_BASE"))
+        or (prof.defendStyle == "waveclear_defender" and plan.tier >= 2)
+    if shouldPrioritizeWave and #enemyCreeps >= 1 then
         local bestCreep, bestCreepScore = nil, -9999
         for i = 1, #enemyCreeps do
             local c = enemyCreeps[i]
-            if U.IsValidEnemy(c) and U.Dist2D(c:GetLocation(), sLoc) <= 900 then
+            if U.IsValidEnemy(c) and U.Dist2D(c:GetLocation(), sLoc) <= 950 then
                 local sc = 100 - U.Dist2D(bLoc, c:GetLocation()) * 0.05
                 if string.find(c:GetUnitName() or "", "siege") then sc = sc + 80 end
                 if sc > bestCreepScore then
@@ -223,13 +246,17 @@ function TD.ExecuteDefense(bot, lane, plan)
     local nearAllies  = bot:GetNearbyHeroes(1450, false, BOT_MODE_NONE) or {}
 
     if #nearEnemies >= 1 then
-        -- Never walk down off High Ground into an outnumbered enemy team when defending base!
+        -- Counter-initiators hold their off-angle on T3 until enemy commits close (<850u) or we outnumber them
         local focusTarget = TFC.SelectTeamfightFocus(bot, nearEnemies, nearAllies)
         if focusTarget then
             local fLoc = focusTarget:GetLocation()
             local distTargetFromStruct = U.Dist2D(fLoc, sLoc)
             local canReachSafely = distTargetFromStruct <= ((bot:GetAttackRange() or 150) + 550)
                 or (#nearAllies >= #nearEnemies)
+            if prof.defendStyle == "counter_init_defender" and plan.tier >= 3
+                and distTargetFromStruct > 820 and #nearAllies < #nearEnemies then
+                canReachSafely = false
+            end
             if canReachSafely then
                 bot:Action_AttackUnit(focusTarget, true)
                 return true
@@ -237,7 +264,7 @@ function TD.ExecuteDefense(bot, lane, plan)
         end
     end
 
-    -- 5. Hold the safe High-Ground anchor behind the tower!
+    -- 5. Hold the safe hero-specific High-Ground anchor behind the tower!
     bot:Action_MoveToLocation(safeAnchor)
     return true
 end

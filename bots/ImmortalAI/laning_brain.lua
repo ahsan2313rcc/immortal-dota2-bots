@@ -1,0 +1,389 @@
+--------------------------------------------------------------------------------
+-- ImmortalAI: Laning Brain (Pressure, Harass vs Kill-Commit, Creep Aggro, Stacking)
+-- Strictly fair, sandbox-safe laning micro engine:
+--   1. Tower Aggro Shedding (A-clicks healthy allied creep or backs out)
+--   2. FoW Gank Safety (steps back toward tower if missing gankers close in)
+--   3. Priority Last-Hit (Ranged > Siege > Flagbearer > Melee) & Deny (<50% HP)
+--      while supports respect their lane core's CS
+--   4. Combat-Math Kill Commit vs Wave-Safe Harass & Return to Farm:
+--      - Uses combat_math.EvaluateKillCommit (with Wand/Faerie/Save support math)
+--      - Commits all-in ONLY when lethal; otherwise pokes ONLY when <= 2 enemy
+--        creeps will aggro and no CS is missed, then immediately returns to farm!
+--   5. Melee Core Creep-Aggro Pulling (3.5s CD) to bring wave safely closer
+--   6. Support Neutral Camp Stacking at :53-:55 for Carry Gold/XP acceleration
+--------------------------------------------------------------------------------
+
+local U  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+local CM = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
+local FS = require(GetScriptDirectory() .. "/ImmortalAI/fow_and_smoke")
+
+local LB = {}
+
+local lastAggroPull = {} -- [heroKey] = time
+
+-- Patch 7.42a convenient pull / stack neutral camp centers (safe-lane small & triangle)
+local RADIANT_STACK_CAMPS = {
+    Vector( 3100, -4700, 128), -- Radiant bot safe-lane small pull camp
+    Vector( 1200, -4550, 128), -- Radiant bot large pull camp
+    Vector(-2850,   350, 256), -- Radiant triangle ancients
+    Vector(-3750,  -850, 256), -- Radiant triangle large
+}
+
+local DIRE_STACK_CAMPS = {
+    Vector(-3100,  4650, 128), -- Dire top safe-lane small pull camp
+    Vector(-1200,  4500, 128), -- Dire top large pull camp
+    Vector( 2850,  -450, 256), -- Dire triangle ancients
+    Vector( 3850,   850, 256), -- Dire triangle large
+}
+
+local function getNow()
+    if GameTime then return GameTime() end
+    if DotaTime then return DotaTime() end
+    return 0
+end
+
+local function getClockSec()
+    local t = (DotaTime and DotaTime()) or getNow()
+    if t < 0 then return 0 end
+    return math.floor(t) % 60
+end
+
+function LB.ResetForTest()
+    lastAggroPull = {}
+end
+
+local function isUnderEnemyTower(bot, loc)
+    local towers = bot:GetNearbyTowers(1300, true) or {}
+    for i = 1, #towers do
+        if U.IsValidUnit(towers[i]) and U.Dist2D(loc, towers[i]:GetLocation()) <= 840 then
+            return true, towers[i]
+        end
+    end
+    return false, nil
+end
+
+local function countCreepsNear(creeps, loc, radius)
+    local cnt = 0
+    if not creeps then return 0 end
+    for i = 1, #creeps do
+        local c = creeps[i]
+        if U.IsValidUnit(c) and U.Dist2D(c:GetLocation(), loc) <= radius then
+            cnt = cnt + 1
+        end
+    end
+    return cnt
+end
+
+local function getCreepPriority(creep)
+    local name = (creep.GetUnitName and creep:GetUnitName()) or ""
+    if string.find(name, "ranged") then return 80 end
+    if string.find(name, "siege") then return 65 end
+    if string.find(name, "flagbearer") then return 60 end
+    return 30
+end
+
+local function hasLaneCoreNearby(bot, allies)
+    if not allies then return false end
+    local bLoc = bot:GetLocation()
+    local myNw = (bot.GetNetWorth and bot:GetNetWorth()) or 0
+    for i = 1, #allies do
+        local a = allies[i]
+        if U.IsValidUnit(a) and a ~= bot and U.IsRealHero(a)
+            and U.Dist2D(bLoc, a:GetLocation()) <= 750
+            and U.GetHealthPct(a) >= 0.35 then
+            local aNw = (a.GetNetWorth and a:GetNetWorth()) or 0
+            if aNw >= myNw - 150 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+--------------------------------------------------------------------------------
+-- Public API: Evaluate Laning Action (Pure Decision -> Easy to Test & Execute)
+-- Returns: {
+--   action = "shed_tower_aggro" | "fow_back_off" | "kill_commit" |
+--            "last_hit" | "deny" | "creep_aggro_pull" | "harass" |
+--            "stack_camp" | "none",
+--   target = unit|nil,
+--   loc    = Vector|nil,
+--   reason = string,
+--   math   = table|nil,
+-- }
+--------------------------------------------------------------------------------
+function LB.EvaluateLaneAction(bot, isSupport)
+    local none = { action = "none", reason = "default_lane" }
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return none end
+
+    local team = bot:GetTeam()
+    local bLoc = bot:GetLocation()
+    local fountain = U.GetTeamFountain(team)
+    local atkRange = (bot.GetAttackRange and bot:GetAttackRange()) or 150
+    local atkDmg   = (bot.GetAttackDamage and bot:GetAttackDamage()) or 58
+    local myHpPct  = U.GetHealthPct(bot)
+    local now      = getNow()
+
+    local nearEnemies     = bot:GetNearbyHeroes(1350, true, BOT_MODE_NONE) or {}
+    local nearAllies      = bot:GetNearbyHeroes(1350, false, BOT_MODE_NONE) or {}
+    local enemyCreeps     = bot:GetNearbyLaneCreeps(1100, true) or {}
+    local allyCreeps      = bot:GetNearbyLaneCreeps(1100, false) or {}
+    local enemyTowers     = bot:GetNearbyTowers(1100, true) or {}
+
+    -- 1. PRIORITY 1: Shed Enemy Tower Aggro immediately!
+    for i = 1, #enemyTowers do
+        local t = enemyTowers[i]
+        if U.IsValidUnit(t) and t.GetAttackTarget and t:GetAttackTarget() == bot then
+            -- A-click a healthy allied creep to reset tower aggro cleanly
+            for j = 1, #allyCreeps do
+                local ac = allyCreeps[j]
+                if U.IsValidUnit(ac) and U.GetHealthPct(ac) >= 0.45
+                    and U.Dist2D(bLoc, ac:GetLocation()) <= atkRange + 350 then
+                    return {
+                        action = "shed_tower_aggro",
+                        target = ac,
+                        reason = "reset_tower_aggro_on_ally_creep",
+                    }
+                end
+            end
+            return {
+                action = "fow_back_off",
+                loc    = U.PointTowards(bLoc, fountain, 480),
+                reason = "exit_enemy_tower_range",
+            }
+        end
+    end
+
+    -- 2. PRIORITY 2: FoW Gank Safety (back toward tower if missing gankers close in!)
+    local fow = FS.GetLocationFoWDanger(team, bLoc)
+    if fow.isDangerZone and fow.missingGankers >= 1 and #nearAllies <= 2 and myHpPct < 0.85 then
+        local safeLoc = U.PointTowards(bLoc, fountain, 650)
+        return {
+            action = "fow_back_off",
+            loc    = safeLoc,
+            reason = "fow_gank_threat_" .. tostring(math.floor(fow.danger)),
+        }
+    end
+
+    -- 3. PRIORITY 3: Lethal Kill-Commit Check (Combat Math vs Wand/Faerie/Save Support!)
+    if myHpPct >= 0.36 and #nearEnemies >= 1 then
+        local bestKillTarget, bestCommit = nil, nil
+        for i = 1, #nearEnemies do
+            local e = nearEnemies[i]
+            if U.IsValidEnemy(e) and U.IsRealHero(e) and U.Dist2D(bLoc, e:GetLocation()) <= 1050 then
+                local commit = CM.EvaluateKillCommit(bot, e, nearAllies, nearEnemies, 2.8)
+                if commit.shouldCommit then
+                    local underT = isUnderEnemyTower(bot, e:GetLocation())
+                    -- Only dive enemy tower if kill is overwhelming (>=1.35x) and bot is healthy (>=60% HP)
+                    if (not underT) or (commit.killRatio >= 1.35 and myHpPct >= 0.60) then
+                        if (not bestCommit) or (commit.killRatio > bestCommit.killRatio) then
+                            bestKillTarget = e
+                            bestCommit = commit
+                        end
+                    end
+                end
+            end
+        end
+        if bestKillTarget and bestCommit then
+            return {
+                action = "kill_commit",
+                target = bestKillTarget,
+                math   = bestCommit,
+                reason = bestCommit.reason,
+            }
+        end
+    end
+
+    -- 4. PRIORITY 4: Last-Hit & Deny (Maximize Lane Gold & XP!)
+    local corePresent = isSupport and hasLaneCoreNearby(bot, nearAllies)
+    local bestLH, bestLHScore = nil, -9999
+    local soonCreepExists = false
+
+    for i = 1, #enemyCreeps do
+        local c = enemyCreeps[i]
+        if U.IsValidEnemy(c) then
+            local cHp = c:GetHealth() or 9999
+            local dist = U.Dist2D(bLoc, c:GetLocation())
+            local physDmg = (c.GetActualIncomingDamage and c:GetActualIncomingDamage(atkDmg, DAMAGE_TYPE_PHYSICAL))
+                or (atkDmg * 0.90)
+            local lhWindow = physDmg * 1.18
+            if cHp <= physDmg * 2.4 and dist <= atkRange + 420 then
+                soonCreepExists = true
+            end
+            if cHp <= lhWindow and dist <= atkRange + 320 then
+                local prio = getCreepPriority(c)
+                -- Supports don't steal easy melee CS from their healthy core, but DO secure ranged creeps!
+                if (not corePresent) or prio >= 80 then
+                    local sc = prio - dist * 0.04 + (lhWindow - cHp) * 0.15
+                    if sc > bestLHScore then
+                        bestLHScore = sc
+                        bestLH = c
+                    end
+                end
+            end
+        end
+    end
+
+    if bestLH then
+        local underT = isUnderEnemyTower(bot, bestLH:GetLocation())
+        if not underT or myHpPct >= 0.72 then
+            return {
+                action = "last_hit",
+                target = bestLH,
+                reason = "secure_priority_last_hit",
+            }
+        end
+    end
+
+    -- Deny allied creeps below 50% HP when no enemy CS is imminent!
+    if not soonCreepExists then
+        local bestDeny, bestDenyScore = nil, -9999
+        for i = 1, #allyCreeps do
+            local ac = allyCreeps[i]
+            if U.IsValidUnit(ac) and U.GetHealthPct(ac) < 0.50 then
+                local cHp = ac:GetHealth() or 9999
+                local dist = U.Dist2D(bLoc, ac:GetLocation())
+                if cHp <= atkDmg * 1.15 and dist <= atkRange + 260 then
+                    local sc = getCreepPriority(ac) - dist * 0.05
+                    if sc > bestDenyScore then
+                        bestDenyScore = sc
+                        bestDeny = ac
+                    end
+                end
+            end
+        end
+        if bestDeny then
+            return {
+                action = "deny",
+                target = bestDeny,
+                reason = "deny_enemy_xp",
+            }
+        end
+    end
+
+    -- 5. PRIORITY 5: Support Neutral Camp Stacking (:52-:55) for Carry Gold/XP!
+    local sec = getClockSec()
+    local dotaNow = (DotaTime and DotaTime()) or now
+    if isSupport and dotaNow >= 110 and sec >= 52 and sec <= 56 and myHpPct >= 0.48 then
+        local camps = (team == TEAM_RADIANT) and RADIANT_STACK_CAMPS or DIRE_STACK_CAMPS
+        local nearestCamp, bestDist = nil, 1150
+        for i = 1, #camps do
+            local d = U.Dist2D(bLoc, camps[i])
+            if d < bestDist then
+                bestDist = d
+                nearestCamp = camps[i]
+            end
+        end
+        if nearestCamp then
+            local neutrals = bot:GetNearbyNeutralCreeps(900) or {}
+            if #neutrals >= 1 and sec >= 53 and sec <= 55 then
+                -- Hit neutral to aggro and pull out!
+                return {
+                    action = "stack_camp",
+                    target = neutrals[1],
+                    loc    = U.PointTowards(nearestCamp, fountain, 650),
+                    reason = "stack_camp_for_core",
+                }
+            elseif bestDist > 350 and sec <= 54 then
+                return {
+                    action = "stack_camp",
+                    target = nil,
+                    loc    = nearestCamp,
+                    reason = "approach_stack_camp",
+                }
+            end
+        end
+    end
+
+    -- 6. PRIORITY 6: Melee Core Creep-Aggro Pulling (3.5s CD)
+    -- Pulls enemy melee creeps safely toward our ranged creep when enemies are pressuring!
+    local heroKey = tostring(team) .. ":" .. tostring((bot.GetPlayerID and bot:GetPlayerID()) or (bot:GetUnitName() or "b"))
+    if (not isSupport) and atkRange <= 240 and #nearEnemies >= 1 and #enemyCreeps >= 2
+        and (now - (lastAggroPull[heroKey] or -99)) >= 3.8 then
+        local eCreepClose = countCreepsNear(enemyCreeps, bLoc, 490)
+        if eCreepClose >= 2 and not soonCreepExists then
+            local aggroHero = nearEnemies[1]
+            if U.IsValidEnemy(aggroHero) and U.Dist2D(bLoc, aggroHero:GetLocation()) <= 1100 then
+                lastAggroPull[heroKey] = now
+                return {
+                    action = "creep_aggro_pull",
+                    target = aggroHero,
+                    loc    = U.PointTowards(bLoc, fountain, 380),
+                    reason = "melee_creep_aggro_pull",
+                }
+            end
+        end
+    end
+
+    -- 7. PRIORITY 7: Wave-Safe Harass & Return-to-Farm Discipline!
+    -- Only harass when NO CS is about to die, <= 2 enemy creeps will aggro us,
+    -- we're NOT under enemy tower, and our HP is healthy!
+    if (not soonCreepExists or isSupport) and myHpPct >= 0.48 and #nearEnemies >= 1 then
+        local enemyCreepsAroundMe = countCreepsNear(enemyCreeps, bLoc, 520)
+        local maxAggroCreeps = (atkRange >= 420) and 2 or 1
+        if enemyCreepsAroundMe <= maxAggroCreeps then
+            local bestPoke, bestPokeScore = nil, -9999
+            for i = 1, #nearEnemies do
+                local e = nearEnemies[i]
+                if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsInvulnerableOrProtected(e) then
+                    local dist = U.Dist2D(bLoc, e:GetLocation())
+                    if dist <= atkRange + 140 then
+                        local underT = isUnderEnemyTower(bot, bLoc)
+                        if not underT then
+                            local sc = 100 - U.GetHealthPct(e) * 60 - dist * 0.05
+                            if sc > bestPokeScore then
+                                bestPokeScore = sc
+                                bestPoke = e
+                            end
+                        end
+                    end
+                end
+            end
+            if bestPoke then
+                return {
+                    action = "harass",
+                    target = bestPoke,
+                    reason = "wave_safe_harass_trade",
+                }
+            end
+        end
+    end
+
+    return none
+end
+
+--------------------------------------------------------------------------------
+-- Public API: Execute Laning Decision Safely
+-- Returns true if ImmortalAI issued a deliberate laning micro command this tick
+--------------------------------------------------------------------------------
+function LB.ExecuteLaneAction(bot, isSupport)
+    local plan = LB.EvaluateLaneAction(bot, isSupport)
+    if not plan or plan.action == "none" then return false, plan end
+
+    if plan.action == "shed_tower_aggro" and U.IsValidUnit(plan.target) then
+        bot:Action_AttackUnit(plan.target, true)
+        return true, plan
+    elseif plan.action == "fow_back_off" and plan.loc then
+        bot:Action_MoveToLocation(plan.loc)
+        return true, plan
+    elseif (plan.action == "kill_commit" or plan.action == "last_hit"
+        or plan.action == "deny" or plan.action == "harass") and U.IsValidUnit(plan.target) then
+        bot:Action_AttackUnit(plan.target, true)
+        return true, plan
+    elseif plan.action == "creep_aggro_pull" and U.IsValidEnemy(plan.target) then
+        -- Issue attack on enemy hero for 1 frame to trigger 500u creep aggro!
+        bot:Action_AttackUnit(plan.target, true)
+        return true, plan
+    elseif plan.action == "stack_camp" then
+        if U.IsValidUnit(plan.target) then
+            bot:Action_AttackUnit(plan.target, true)
+        elseif plan.loc then
+            bot:Action_MoveToLocation(plan.loc)
+        end
+        return true, plan
+    end
+
+    return false, plan
+end
+
+return LB

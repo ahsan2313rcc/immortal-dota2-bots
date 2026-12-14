@@ -4,6 +4,8 @@ if bot == nil or bot:IsInvulnerable() or not bot:IsHero() or not bot:IsAlive() o
 
 local J = require( GetScriptDirectory()..'/FunLib/jmz_func' )
 local Customize = require( GetScriptDirectory()..'/Customize/general' )
+local okImmortalObj, ImmortalObj = pcall(require, GetScriptDirectory()..'/ImmortalAI/farming_and_objectives')
+if not okImmortalObj then ImmortalObj = nil end
 
 local killTime = 0.0
 local shouldKillRoshan = false
@@ -22,6 +24,10 @@ local Roshan
 
 function GetDesire()
 	local res = GetDesireHelper()
+	if ImmortalObj and ImmortalObj.EvaluateRoshanDesire and J.IsRoshanAlive() then
+		local okR, adj = pcall(ImmortalObj.EvaluateRoshanDesire, bot, res)
+		if okR and type(adj) == "number" then res = adj end
+	end
 	if res > 0.6 then J.ModeAnnounce(bot, 'say_roshan', 30) end
 	return res
 end

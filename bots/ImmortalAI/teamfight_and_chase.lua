@@ -11,8 +11,10 @@
 --   5. Role-Based Teamfight Positioning (ranged backliners kite at optimal range)
 --------------------------------------------------------------------------------
 
-local U  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
-local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local U   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local CM  = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
+local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
 
 local TFC = {}
 
@@ -177,18 +179,33 @@ function TFC.EvaluateChase(bot, target)
         return { action = "abort", desire = 0, reason = "target_too_far" }
     end
 
+    -- COMBAT DAMAGE / HEAL INSTANCE CHECK: calculate real burst vs Wand/Faerie/Mek/Save Supports!
+    local commit = CM.EvaluateKillCommit(bot, target, nearAllies, nearEnemies, 4.5)
+    local timing = HMP.UpdateAndGetTimingState(bot)
+    -- Abort bad chases ONLY when target has real heal/save threat OR >35% HP and we lack lethal damage!
+    if not commit.shouldCommit and commit.killRatio < 0.62 and (commit.saveThreat or tHp > 0.35)
+        and dist > atkRange + 260 and allyCount <= enemyCount then
+        return { action = "abort", desire = 0, reason = "insufficient_damage_vs_heals_" .. commit.reason }
+    end
+    -- Near-timing hold: don't chase low-probability kills when within 650g of finishing BKB/Blink!
+    if timing.holdForTiming and not commit.isLethal and tHp > 0.30 and dist > atkRange + 300 and st.posture ~= "DOMINATING" then
+        return { action = "abort", desire = 0, reason = "hold_for_item_timing" }
+    end
+
     -- COMMIT TO CHASE: Cut off the enemy's retreat angle toward enemy fountain!
     local cutOffLoc = U.PointTowards(tLoc, enemyFountain, math.min(260, dist * 0.35))
     local desire = 0.72 + (1.0 - tHp) * 0.20
-    if st.posture == "DOMINATING" then desire = desire + 0.05 end
+    if commit.isLethal then desire = desire + 0.06 end
+    if st.posture == "DOMINATING" or timing.teamSpikeActive then desire = desire + 0.05 end
     if U.IsDisabled(target) then desire = desire + 0.06 end
 
     return {
         action  = "chase",
         target  = target,
         moveLoc = cutOffLoc,
-        desire  = math.min(0.92, desire),
-        reason  = "kill_secured_intercept",
+        desire  = math.min(0.94, desire),
+        reason  = commit.isLethal and "kill_secured_intercept" or "pressure_intercept",
+        math    = commit,
     }
 end
 
@@ -226,11 +243,19 @@ function TFC.SelectTeamfightFocus(bot, enemies, allies)
                 score = score + (HIGH_VALUE_BACKLINE[name] or 0)
                 score = score + (LOW_PRIORITY_TANKS[name] or 0)
 
-                -- 3. Finish low-HP targets immediately
+                -- 3. Combat-Math Killability & Enemy Heal/Save Instance Awareness!
+                local commit = CM.EvaluateKillCommit(bot, e, allies, enemies, 2.8)
+                if commit.isLethal then
+                    score = score + 48 -- Guaranteed burst kill!
+                elseif commit.saveThreat and commit.saveSupport and commit.saveSupport ~= e then
+                    score = score - 22 -- Nearby Dazzle/Oracle can save this hero -> prioritize killing the save support!
+                end
+
+                -- 4. Finish low-HP targets immediately
                 score = score + (1.0 - hpPct) * 85
                 if (e:GetHealth() or 9999) < 380 then score = score + 50 end
 
-                -- 4. Focus targets locked in CC / Chrono / RP / Duel / Soulbind
+                -- 5. Focus targets locked in CC / Chrono / RP / Duel / Soulbind
                 if U.IsDisabled(e) then score = score + 45 end
                 if e:HasModifier("modifier_grimstroke_soul_chain")
                     or e:HasModifier("modifier_legion_commander_duel")
@@ -238,7 +263,7 @@ function TFC.SelectTeamfightFocus(bot, enemies, allies)
                     score = score + 55
                 end
 
-                -- 5. Team Focus Stickiness: coordinate all 5 bots onto the SAME enemy!
+                -- 6. Team Focus Stickiness: coordinate all 5 bots onto the SAME enemy!
                 if prevValid and prev.target == e then
                     score = score + 36
                 end

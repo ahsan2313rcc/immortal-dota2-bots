@@ -681,6 +681,303 @@ assertTrue(hgDesire >= 0.90 and hgPlan ~= nil and hgPlan.kind == "tp_defend",
 assertTrue(TD.ExecuteDefense(tpDefBot, LANE_MID, hgPlan) and tpDefBot._actions[1].a == "item_tpscroll",
     "TowerDefense executes TP scroll behind Tier 3 tower")
 
+--------------------------------------------------------------------------------
+-- 11. Combat Damage & Heal/Save Instance Calculator (combat_math.lua)
+--------------------------------------------------------------------------------
+do
+section("11. Combat Damage & Heal/Save Instance Calculator")
+
+local CM = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
+local SC = require(GetScriptDirectory() .. "/ImmortalAI/synergy_and_counters")
+
+-- 11A: Target with 15-charge Magic Wand + Faerie Fire + nearby Dazzle blocks reckless non-lethal commit!
+local laneCore = Mock.NewUnit({
+    name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0,
+    loc = Vector(0, 0, 128), hp = 850, maxHp = 900, attackDamage = 68, attackRange = 150,
+})
+local wandItem = Mock.NewAbility({ name = "item_magic_wand", isItem = true })
+wandItem._charges = 15
+wandItem.GetCurrentCharges = function(self) return self._charges end
+local enemyOff = Mock.NewUnit({
+    name = "npc_dota_hero_mars", team = TEAM_DIRE, pid = 5,
+    loc = Vector(260, 0, 128), hp = 380, maxHp = 1100,
+    items = {
+        [0] = wandItem,
+        [1] = Mock.NewAbility({ name = "item_faerie_fire", isItem = true }),
+    },
+})
+local enemyDazzle = Mock.NewUnit({
+    name = "npc_dota_hero_dazzle", team = TEAM_DIRE, pid = 9,
+    loc = Vector(550, 0, 128), hp = 800, maxHp = 800,
+})
+local noCommit = CM.EvaluateKillCommit(laneCore, enemyOff, { laneCore }, { enemyOff, enemyDazzle }, 2.5)
+assertTrue(not noCommit.shouldCommit, "CombatMath refuses non-lethal commit when enemy has Wand+Faerie+Dazzle save")
+assertEq(noCommit.saveSupport, enemyDazzle, "CombatMath identifies nearby enemy Dazzle as save threat")
+
+-- 11B: Lethal duo burst (Lion Finger + Jugg right-clicks) against isolated low-HP target commits cleanly!
+local allyLion = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 4,
+    loc = Vector(-120, 0, 128), hp = 700, maxHp = 700, mana = 500,
+    abilities = {
+        [0] = Mock.NewAbility({ name = "lion_impale", damage = 200, castRange = 600, manaCost = 100 }),
+        [5] = Mock.NewAbility({ name = "lion_finger_of_death", damage = 600, castRange = 900, manaCost = 200 }),
+    },
+})
+local isolatedTarget = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_DIRE, pid = 8,
+    loc = Vector(220, 0, 128), hp = 520, maxHp = 900,
+})
+local yesCommit = CM.EvaluateKillCommit(laneCore, isolatedTarget, { laneCore, allyLion }, { isolatedTarget }, 2.8)
+assertTrue(yesCommit.shouldCommit and yesCommit.isLethal, "CombatMath confirms lethal duo commit when burst exceeds enemy EHP")
+
+-- 11C: Proactive Ally Save based on Incoming Damage Instance Math (Dazzle saves 38% HP ally under heavy burst!)
+local allyDazzle = Mock.NewUnit({
+    name = "npc_dota_hero_dazzle", team = TEAM_RADIANT, pid = 4,
+    loc = Vector(-200, 0, 128), hp = 900, maxHp = 900, mana = 500,
+    abilities = {
+        [1] = Mock.NewAbility({ name = "dazzle_shallow_grave", castRange = 900, manaCost = 120 }),
+    },
+})
+local endangeredCarry = Mock.NewUnit({
+    name = "npc_dota_hero_sniper", team = TEAM_RADIANT, pid = 0,
+    loc = Vector(0, 0, 128), hp = 390, maxHp = 1000,
+})
+local enemyBurst1 = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 6,
+    loc = Vector(260, 0, 128), hp = 1200, maxHp = 1200, mana = 600, attackDamage = 110,
+    abilities = {
+        [5] = Mock.NewAbility({ name = "lina_laguna_blade", damage = 650, castRange = 600, manaCost = 250 }),
+    },
+})
+enemyBurst1.GetAttackTarget = function() return endangeredCarry end
+Mock.world.heroes = { allyDazzle, endangeredCarry, enemyBurst1 }
+local saveEval = CM.EvaluateAllySaveUrgency(endangeredCarry, { enemyBurst1 }, 2.0)
+assertTrue(saveEval.urgentSave, "CombatMath flags urgentSave on 39% HP ally facing lethal Laguna+auto burst")
+assertTrue(SC.Think(allyDazzle, { enemyBurst1 }),
+    "SynergyAndCounters uses CombatMath to cast proactive Dazzle Shallow Grave before burst kills ally")
+assertEq(allyDazzle._actions[1].a, "dazzle_shallow_grave", "Dazzle casts Shallow Grave on endangered carry")
+end
+
+--------------------------------------------------------------------------------
+-- 12. Hero Macro Profiles & Item-Timing Power Spikes (hero_macro_profiles.lua)
+--------------------------------------------------------------------------------
+do
+section("12. Hero Macro Profiles & Item-Timing Power Spikes")
+
+local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
+HMP.ResetForTest()
+
+assertEq(HMP.GetProfile("npc_dota_hero_luna").farmStyle, "ancient_flash", "Luna classified as ancient_flash farmer")
+assertEq(HMP.GetProfile("npc_dota_hero_antimage").farmStyle, "elusive_split", "Anti-Mage classified as elusive_split farmer")
+assertEq(HMP.GetProfile("npc_dota_hero_ursa").roshSlayer, true, "Ursa classified as early roshSlayer")
+assertEq(HMP.GetProfile("npc_dota_hero_enigma").defendStyle, "counter_init_defender", "Enigma classified as counter_init_defender")
+assertEq(HMP.GetProfile("npc_dota_hero_bex").defendStyle, "waveclear_defender", "Bex & Bogg classified as waveclear_defender")
+
+-- 12A: Completing BKB opens a 90s Team Power-Spike Window!
+Mock.world.gameTime = 1200; Mock.world.dotaTime = 1200
+local spikeCarry = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0,
+    loc = Vector(0, 0, 128), hp = 1800, maxHp = 1800,
+    items = { [0] = Mock.NewAbility({ name = "item_power_treads", isItem = true }) },
+})
+local tBefore = HMP.UpdateAndGetTimingState(spikeCarry)
+assertTrue(not tBefore.teamSpikeActive, "No power-spike window before BKB completion")
+spikeCarry._items[1] = Mock.NewAbility({ name = "item_black_king_bar", isItem = true })
+local tAfter = HMP.UpdateAndGetTimingState(spikeCarry)
+assertTrue(tAfter.teamSpikeActive and tAfter.spikeItem == "item_black_king_bar",
+    "Completing BKB opens 90s Team Power-Spike Window")
+
+-- 12B: Near-Timing Gold Hold (within 400g of finishing 4050g BKB -> farm safely & finish item!)
+local nearTimingHero = Mock.NewUnit({
+    name = "npc_dota_hero_phantom_assassin", team = TEAM_DIRE, pid = 5,
+    loc = Vector(0, 0, 128), hp = 1400, maxHp = 1400,
+})
+nearTimingHero.GetGold = function() return 3700 end
+nearTimingHero.GetNextItemPurchaseValue = function() return 4050 end
+local tNear = HMP.UpdateAndGetTimingState(nearTimingHero)
+assertTrue(tNear.holdForTiming and tNear.goldToTiming == 350,
+    "Hero within 350g of finishing 4050g core item activates holdForTiming")
+end
+
+--------------------------------------------------------------------------------
+-- 13. FoW Enemy Danger Heatmap & Coordinated 3-4 Man Smoke Rally (fow_and_smoke.lua)
+--------------------------------------------------------------------------------
+do
+section("13. FoW Danger Heatmap & Coordinated Smoke Rally")
+
+local FS  = require(GetScriptDirectory() .. "/ImmortalAI/fow_and_smoke")
+local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
+FS.ResetForTest()
+MS.ResetForTest()
+
+-- 13A: Missing enemy gankers create a high-danger FoW zone in enemy territory!
+Mock.world.gameTime = 900; Mock.world.dotaTime = 900
+local eStorm = Mock.NewUnit({ name = "npc_dota_hero_storm_spirit", team = TEAM_DIRE, pid = 6, loc = Vector(1600, 1400, 128) })
+local eAxe   = Mock.NewUnit({ name = "npc_dota_hero_axe",          team = TEAM_DIRE, pid = 7, loc = Vector(1700, 1300, 128) })
+local eLion  = Mock.NewUnit({ name = "npc_dota_hero_lion",         team = TEAM_DIRE, pid = 8, loc = Vector(1800, 1200, 128) })
+Mock.world.heroes = { eStorm, eAxe, eLion }
+FS.UpdateFoW(TEAM_RADIANT, true)
+Mock.world.gameTime = 905; Mock.world.dotaTime = 905
+eStorm._canBeSeen = false; eAxe._canBeSeen = false; eLion._canBeSeen = false
+FS.UpdateFoW(TEAM_RADIANT, true)
+local fowDanger = FS.GetLocationFoWDanger(TEAM_RADIANT, Vector(1500, 1500, 128))
+assertTrue(fowDanger.isDangerZone and fowDanger.missingGankers >= 3,
+    "FoW Heatmap detects high gank danger when 3 enemy gankers vanish nearby")
+
+-- 13B: Coordinated 3-4 Man Smoke Rally (GATHERING -> POP_SMOKE -> MARCHING)!
+FS.ResetForTest()
+HMP.ResetForTest()
+Mock.world.gameTime = 1100; Mock.world.dotaTime = 1100
+local smokeCarrier = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 4,
+    loc = Vector(-1500, -1500, 128), hp = 1100, maxHp = 1100, mana = 600, maxMana = 600,
+    items = { [0] = Mock.NewAbility({ name = "item_smoke_of_deceit", isItem = true }) },
+})
+local allyMars = Mock.NewUnit({
+    name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2,
+    loc = Vector(-1350, -1400, 128), hp = 1800, maxHp = 1800, mana = 500, maxMana = 500,
+    items = { [0] = Mock.NewAbility({ name = "item_blink", isItem = true }) },
+})
+local allySven = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0,
+    loc = Vector(-1400, -1600, 128), hp = 1900, maxHp = 1900, mana = 400, maxMana = 400,
+})
+local huntedCarry = Mock.NewUnit({
+    name = "npc_dota_hero_luna", team = TEAM_DIRE, pid = 5,
+    loc = Vector(2400, 1800, 128), hp = 1400, maxHp = 1400,
+})
+local farEnemy2 = Mock.NewUnit({
+    name = "npc_dota_hero_dazzle", team = TEAM_DIRE, pid = 9,
+    loc = Vector(3000, 2600, 128), hp = 900, maxHp = 900,
+})
+Mock.world.heroes = { smokeCarrier, allyMars, allySven, huntedCarry, farEnemy2 }
+HMP.UpdateAndGetTimingState(allyMars)
+FS.UpdateFoW(TEAM_RADIANT, true)
+local sDir1 = FS.GetSmokeDirective(smokeCarrier)
+assertTrue(sDir1.active and (sDir1.action == "gather" or sDir1.action == "pop_smoke"),
+    "Smoke Rally initiates when 3 allies & Blink timing spike are ready")
+local sDir2 = FS.GetSmokeDirective(smokeCarrier)
+assertEq(sDir2.action, "pop_smoke", "Smoke Carrier pops Smoke cleanly once 3 allies are grouped in fog")
+assertTrue(FS.ExecuteSmokeDirective(smokeCarrier, sDir2) and smokeCarrier._actions[1].a == "item_smoke_of_deceit",
+    "Smoke Carrier casts item_smoke_of_deceit")
+table.insert(allyMars._modifiers, { name = "modifier_smoke_of_deceit", rem = 30.0 })
+smokeCarrier._items[0] = nil
+local marchDir = FS.GetSmokeDirective(allyMars)
+assertTrue(marchDir.active and marchDir.action == "march",
+    "Smoked allies march together onto hunted enemy carry location")
+end
+
+--------------------------------------------------------------------------------
+-- 14. Immortal Laning Brain (laning_brain.lua)
+--------------------------------------------------------------------------------
+do
+section("14. Immortal Laning Brain")
+
+local LB = require(GetScriptDirectory() .. "/ImmortalAI/laning_brain")
+local FS = require(GetScriptDirectory() .. "/ImmortalAI/fow_and_smoke")
+LB.ResetForTest()
+FS.ResetForTest()
+Mock.world.gameTime = 180; Mock.world.dotaTime = 180
+
+local laneMid = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1,
+    loc = Vector(-400, -400, 128), hp = 700, maxHp = 750, attackDamage = 58, attackRange = 650,
+})
+local enemyMid = Mock.NewUnit({
+    name = "npc_dota_hero_puck", team = TEAM_DIRE, pid = 6,
+    loc = Vector(-50, -50, 128), hp = 680, maxHp = 700,
+})
+local c1 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-200, -250, 128), hp = 500, maxHp = 550 })
+local c2 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-220, -200, 128), hp = 500, maxHp = 550 })
+local c3 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-180, -220, 128), hp = 500, maxHp = 550 })
+local c4 = Mock.NewUnit({ name = "npc_dota_creep_badguys_ranged", team = TEAM_DIRE, isHero = false, loc = Vector(-150, -180, 128), hp = 300, maxHp = 300 })
+Mock.world.heroes = { laneMid, enemyMid }
+Mock.world.creeps = { c1, c2, c3, c4 }
+local badTrade = LB.EvaluateLaneAction(laneMid, false)
+assertTrue(badTrade.action ~= "harass", "LaningBrain refuses to harass when 4 enemy lane creeps would aggro")
+
+Mock.world.creeps = { c1 }
+local goodTrade = LB.EvaluateLaneAction(laneMid, false)
+assertEq(goodTrade.action, "harass", "LaningBrain executes wave-safe harass when <= 2 creeps aggro and no CS missed")
+
+c4._hp = 52
+Mock.world.creeps = { c1, c4 }
+local lhAct = LB.EvaluateLaneAction(laneMid, false)
+assertEq(lhAct.action, "last_hit", "LaningBrain prioritizes securing low-HP Ranged Creep last-hit over harass")
+assertEq(lhAct.target, c4, "LaningBrain selects Ranged Creep as top last-hit priority")
+
+Mock.world.gameTime = 234; Mock.world.dotaTime = 234
+local pos5 = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, pid = 4,
+    loc = Vector(3050, -4600, 128), hp = 600, maxHp = 650,
+})
+local campNeutral = Mock.NewUnit({
+    name = "npc_dota_neutral_kobold", team = TEAM_NEUTRAL, isHero = false,
+    loc = Vector(3100, -4700, 128), hp = 350, maxHp = 350,
+})
+Mock.world.heroes = { pos5 }
+Mock.world.creeps = {}
+Mock.world.neutrals = { campNeutral }
+local stackAct = LB.EvaluateLaneAction(pos5, true)
+assertEq(stackAct.action, "stack_camp", "Pos 5 Support stacks neutral camp at :54 for carry gold/XP")
+end
+
+--------------------------------------------------------------------------------
+-- 15. Hero-Specific Farming Router & Objective Translator (farming_and_objectives.lua)
+--------------------------------------------------------------------------------
+do
+section("15. Farming Router & Gold/XP-to-Objectives Translator")
+
+local FO  = require(GetScriptDirectory() .. "/ImmortalAI/farming_and_objectives")
+local FS  = require(GetScriptDirectory() .. "/ImmortalAI/fow_and_smoke")
+local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
+FS.ResetForTest()
+HMP.ResetForTest()
+MS.ResetForTest()
+
+Mock.world.gameTime = 960; Mock.world.dotaTime = 960
+local lunaFarm = Mock.NewUnit({
+    name = "npc_dota_hero_luna", team = TEAM_RADIANT, pid = 0, level = 10,
+    loc = Vector(-3100, -500, 256), hp = 1200, maxHp = 1200,
+})
+Mock.world.heroes = { lunaFarm }
+local campNormal  = { type = "medium",  cattr = { location = Vector(-2800, -800, 256), speed = 2 } }
+local campAncient = { type = "ancient", cattr = { location = Vector(-2850,  350, 256), speed = 4 } }
+local pickedCamp = FO.SelectBestFarmCamp(lunaFarm, { campNormal, campAncient })
+assertEq(pickedCamp, campAncient, "Ancient-Flash Luna prioritizes Triangle Ancient camp over regular camp")
+
+Mock.world.gameTime = 954; Mock.world.dotaTime = 954
+local n1 = Mock.NewUnit({ name = "npc_dota_neutral_black_dragon", team = TEAM_NEUTRAL, isHero = false, hp = 1200, maxHp = 1200 })
+local n2 = Mock.NewUnit({ name = "npc_dota_neutral_black_drake",  team = TEAM_NEUTRAL, isHero = false, hp = 800,  maxHp = 800 })
+local pullLoc = FO.ShouldSelfStackCamp(lunaFarm, Vector(-2850, 350, 256), { n1, n2 })
+assertTrue(pullLoc ~= nil, "Farming core self-stacks Ancients at :54 when camp cannot die before :00")
+
+Mock.world.gameTime = 1200; Mock.world.dotaTime = 1200
+local a1 = Mock.NewUnit({ name = "npc_dota_hero_ursa",   team = TEAM_RADIANT, pid = 0, hp = 1800, maxHp = 1800, loc = Vector(1000, -1000, 128) })
+local a2 = Mock.NewUnit({ name = "npc_dota_hero_lina",   team = TEAM_RADIANT, pid = 1, hp = 1400, maxHp = 1400, loc = Vector(1100, -1000, 128) })
+local a3 = Mock.NewUnit({ name = "npc_dota_hero_mars",   team = TEAM_RADIANT, pid = 2, hp = 2000, maxHp = 2000, loc = Vector(1200, -1000, 128) })
+local a4 = Mock.NewUnit({ name = "npc_dota_hero_lion",   team = TEAM_RADIANT, pid = 3, hp = 1000, maxHp = 1000, loc = Vector(1300, -1000, 128) })
+local d1 = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE,    pid = 5, alive = false })
+local d2 = Mock.NewUnit({ name = "npc_dota_hero_axe",    team = TEAM_DIRE,    pid = 6, alive = false })
+local d3 = Mock.NewUnit({ name = "npc_dota_hero_puck",   team = TEAM_DIRE,    pid = 7, alive = false })
+local d4 = Mock.NewUnit({ name = "npc_dota_hero_dazzle", team = TEAM_DIRE,    pid = 8, alive = true, loc = Vector(6000, 6000, 128) })
+Mock.world.heroes = { a1, a2, a3, a4, d1, d2, d3, d4 }
+MS.ResetForTest()
+local roshD = FO.EvaluateRoshanDesire(a1, 0.20)
+assertTrue(roshD >= 0.84, "ObjectiveTranslator converts won fight (4v1 alive) directly into Roshan call")
+
+Mock.world.gameTime = 422; Mock.world.dotaTime = 422
+a4._loc = Vector(-6200, -800, 256)
+local wisDir = FO.EvaluateObjectiveRoam(a4)
+assertTrue(wisDir.active and wisDir.kind == "wisdom_shrine", "ObjectiveTranslator claims 7:00 Shrine of Wisdom XP")
+
+Mock.world.gameTime = 915; Mock.world.dotaTime = 915
+local tormLoc = FO.GetTormentorLocation()
+a1._loc = Vector(tormLoc.x + 800, tormLoc.y - 800, 256)
+local tormDir = FO.EvaluateObjectiveRoam(a1)
+assertTrue(tormDir.active and tormDir.kind == "tormentor", "ObjectiveTranslator rallies for 15:00 Tormentor Shard")
+end
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

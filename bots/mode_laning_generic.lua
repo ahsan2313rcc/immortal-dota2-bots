@@ -172,45 +172,56 @@ function GetBestDenyCreep(hCreepList)
 	return nil
 end
 
-if local_mode_laning_generic or (J.GetPosition(bot) == 1 and J.IsPosxHuman(5)) then
-	function Think()
-		local hitCreep, moveToCreep = GetBestLastHitCreep(nEnemyCreeps)
-		if J.IsValid(hitCreep) then
-			if J.GetPosition(bot) <= 2 or not J.IsThereNonSelfCoreNearby(700)
-			then
-				if GetUnitToUnitDistance(bot, hitCreep) > botAttackRange
-				or (moveToCreep and GetUnitToUnitDistance(bot, hitCreep) > botAttackRange * 0.8) then
-					bot:Action_MoveToUnit(hitCreep)
-					return
-				else
-					bot:SetTarget(hitCreep)
-					bot:Action_AttackUnit(hitCreep, true)
-					return
-				end
+local okImmortalLane, ImmortalLane = pcall(require, GetScriptDirectory()..'/ImmortalAI/laning_brain')
+if not okImmortalLane then ImmortalLane = nil end
+
+function Think()
+	if J.CanNotUseAction(bot) then return end
+
+	if ImmortalLane and ImmortalLane.ExecuteLaneAction and DotaTime() >= 0 then
+		local okL, didLane = pcall(ImmortalLane.ExecuteLaneAction, bot, J.GetPosition(bot) >= 4)
+		if okL and didLane then return end
+	end
+
+	local hitCreep, moveToCreep = GetBestLastHitCreep(nEnemyCreeps)
+	if J.IsValid(hitCreep) then
+		if J.GetPosition(bot) <= 2 or not J.IsThereNonSelfCoreNearby(700)
+		then
+			if GetUnitToUnitDistance(bot, hitCreep) > botAttackRange
+			or (moveToCreep and GetUnitToUnitDistance(bot, hitCreep) > botAttackRange * 0.8) then
+				bot:Action_MoveToUnit(hitCreep)
+				return
+			else
+				bot:SetTarget(hitCreep)
+				bot:Action_AttackUnit(hitCreep, true)
+				return
 			end
 		end
+	end
 
-		local denyCreep = GetBestDenyCreep(nAllyCreeps)
-		if J.IsValid(denyCreep) then
-			bot:SetTarget(denyCreep)
-			bot:Action_AttackUnit(denyCreep, true)
-			return
-		end
+	local denyCreep = GetBestDenyCreep(nAllyCreeps)
+	if J.IsValid(denyCreep) then
+		bot:SetTarget(denyCreep)
+		bot:Action_AttackUnit(denyCreep, true)
+		return
+	end
 
-		if local_mode_laning_generic then
-			local_mode_laning_generic.Think()
-		end
+	if local_mode_laning_generic then
+		local_mode_laning_generic.Think()
+	end
 
-		local fLaneFrontAmount = GetLaneFrontAmount(GetTeam(), botAssignedLane, false)
-		local fLaneFrontAmount_enemy = GetLaneFrontAmount(GetOpposingTeam(), botAssignedLane, false)
+	local lane = botAssignedLane or bot:GetAssignedLane() or LANE_MID
+	local fLaneFrontAmount = GetLaneFrontAmount(GetTeam(), lane, false)
+	local fLaneFrontAmount_enemy = GetLaneFrontAmount(GetOpposingTeam(), lane, false)
 
-		local nLongestAttackRange = math.max(botAttackRange, 250, nFurthestEnemyAttackRange)
+	local nLongestAttackRange = math.max(botAttackRange or 150, 250, nFurthestEnemyAttackRange or 0)
 
-		local target_loc = GetLaneFrontLocation(GetTeam(), botAssignedLane, -nLongestAttackRange)
-		if fLaneFrontAmount_enemy < fLaneFrontAmount then
-			target_loc = GetLaneFrontLocation(GetOpposingTeam(), botAssignedLane, -nLongestAttackRange)
-		end
+	local target_loc = GetLaneFrontLocation(GetTeam(), lane, -nLongestAttackRange)
+	if fLaneFrontAmount_enemy < fLaneFrontAmount then
+		target_loc = GetLaneFrontLocation(GetOpposingTeam(), lane, -nLongestAttackRange)
+	end
 
+	if target_loc then
 		bot:Action_MoveToLocation(target_loc + RandomVector(50))
 	end
 end

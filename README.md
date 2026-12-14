@@ -42,10 +42,28 @@
    - **Shared 5v5 Focus-Fire**: Coordinates all 5 teammates onto high-value channelers and squishy backliners (Oracle, Dazzle, Sniper, Lina, Bex) while automatically skipping Shallow Graved, Borrowed Time, Blade Mail, Cold Embrace, and Aeon Disk targets.
 
 9. **Coordinated Tower & High-Ground Defense (`bots/ImmortalAI/tower_defense.lua`)**
-   - Abandons doomed `< 25%` HP Tier 1 towers instead of chain-feeding 1v3, triggers all-hands **Auto-TP** for Tier 3 / Barracks / Ancient sieges, holds **behind Tier 3 on High Ground** (never walking down the ramp), clears siege/lane creeps first to activate Backdoor Protection, and times Glyph cleanly.
+   - Abandons doomed `< 25%` HP Tier 1 towers instead of chain-feeding 1v3, triggers all-hands **Auto-TP** for Tier 3 / Barracks / Ancient sieges, applies **hero-specific defense roles** (`waveclear_defender` holds deep behind T3 clearing waves to keep Backdoor Protection active; `counter_init_defender` holds an off-angle flank behind T3; `frontline_defender` anchors in front), and times Glyph cleanly.
 
-10. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
-   - All bots appear with **`.Immortal`** names (e.g., `Yatoro.Immortal`, `Collapse.Immortal`) so you immediately know ImmortalAI is active in your lobby.
+10. **Combat Damage & Heal/Save Instance Calculator (`bots/ImmortalAI/combat_math.lua`)**
+    - Calculates real physical + spell + active-item outgoing burst against enemy effective survival HP — accounting for **Magic Stick/Wand charges**, **Faerie Fire**, **Mekansm/Greaves**, **Cheese**, **Satanic**, **BKB/Aeon Disk**, and nearby **enemy save supports** (Dazzle, Oracle, Abaddon, Omniknight, Shadow Demon, Winter Wyvern, Io, Largo) BEFORE committing on any hero!
+    - Calculates incoming enemy lethal burst on allies so Dazzle, Oracle, Abaddon, SD, Omni, Venge, WW, and Greaves/Mek/Glimmer/Solar Crest holders save teammates BEFORE burst kills them.
+
+11. **Hero-Specific Macro Profiles & Item-Timing Power Spikes (`bots/ImmortalAI/hero_macro_profiles.lua`)**
+    - Assigns every hero tailored `farmStyle` (`ancient_flash`, `elusive_split`, `tempo_battle`), `gankStyle` (`pickoff_hunter`, `ult_cd_playmaker`, `core_farmer`), `defendStyle`, and `roshSlayer` roles.
+    - Tracks major item completions (**BKB, Blink, Battle Fury, Desolator, Orchid, Radiance, Aghs, Gleipnir, Manta, Hex, Satanic**, etc.) to open a **90-second Team Power-Spike Window** forcing fights & objectives, while holding off risky fights when a core is within **650g** of finishing a core timing item.
+
+12. **FoW Danger Heatmap & Coordinated 3–4 Man Smoke Rally (`bots/ImmortalAI/fow_and_smoke.lua`)**
+    - Strictly FoW-legal enemy last-seen tracker projects expanding gank-arrival threat rings so farming cores dodge ganks before missing enemies appear on vision.
+    - 3-stage Smoke state machine (**`GATHERING` → `POP_SMOKE` → `MARCHING`**) rallies 3–4 allies in fog on item timings, ready ults, or comeback windows and marches them together onto the enemy carry or Roshan.
+
+13. **Immortal Laning Brain (`bots/ImmortalAI/laning_brain.lua`)**
+    - Priority Last-Hit (Ranged > Siege > Flagbearer > Melee) & Deny discipline (supports respect lane core CS), instant Tower Aggro shedding, FoW gank retreat, Combat-Math lethal kill-commit vs wave-safe harass (`<= 2` enemy creeps aggro) & immediate return-to-farm, melee core creep-aggro pulling, and Pos 4/5 **`:53–:55` neutral camp stacking**.
+
+14. **Gold/XP Maximizer & Objective Translator (`bots/ImmortalAI/farming_and_objectives.lua`)**
+    - Routes `ancient_flash` cores into Triangle Ancient loops + `:53` self-stacking, keeps cores FoW-safe when behind or near an item timing, and converts gold/XP/item-timing leads & won fights directly into **Roshan** (Day Bot / Night Top + early Roshan slayers), **Tormentor** (15:00+ Aghanim's Shard), **Shrines of Wisdom** (every 7:00), **Healing Lotus Pools** (every 3:00), **Towers**, and **Barracks**.
+
+15. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
+    - Zero FoW cheats or unfair economy boosts; all bots appear with **`.Immortal`** names (e.g., `Yatoro.Immortal`, `Collapse.Immortal`).
 
 ---
 

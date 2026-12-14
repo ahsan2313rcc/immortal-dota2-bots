@@ -6,6 +6,8 @@ local Utils = require( GetScriptDirectory()..'/FunLib/utils' )
 local Version = require(GetScriptDirectory()..'/FunLib/version')
 local Localization = require( GetScriptDirectory()..'/FunLib/localization' )
 local Customize = require( GetScriptDirectory()..'/Customize/general' )
+local okImmortalFarm, ImmortalFarm = pcall(require, GetScriptDirectory()..'/ImmortalAI/farming_and_objectives')
+if not okImmortalFarm then ImmortalFarm = nil end
 
 local bot = GetBot();
 local X = {}
@@ -59,6 +61,10 @@ function GetDesire()
 	-- local cachedVar = J.Utils.GetCachedVars(cacheKey, 0.4)
 	-- if DotaTime() > 30 and cachedVar ~= nil then return cachedVar end
 	local res = GetDesireHelper()
+	if ImmortalFarm and ImmortalFarm.AdjustFarmDesire and res > 0 then
+		local okF, adj = pcall(ImmortalFarm.AdjustFarmDesire, bot, res)
+		if okF and type(adj) == "number" then res = adj end
+	end
 	-- J.Utils.SetCachedVars(cacheKey, res)
 	return res
 end
@@ -581,22 +587,30 @@ function Think()
 	if GameTime() >= (bot._farm_repick_at or 0) then
 		bot._farm_repick_at = GameTime() + 1.0
 
-		local old = preferedCamp
-		if old then
-			local oldDist = old and GetUnitToLocationDistance(bot, old.cattr.location) or 9e9
-	
-			local avail = J.Role['availableCampTable']
-			local nearest = J.Site.GetClosestNeutralSpwan(bot, avail)
-	
-			if nearest then
-				local newDist = GetUnitToLocationDistance(bot, nearest.cattr.location)
-				-- switch if we save >800 units or ETA improves a lot and danger isn’t worse
-				if newDist + 200 < oldDist and not J.Site.IsCampDangerous(bot, nearest) then
-					preferedCamp = nearest
-				end
-			end
+		local avail = J.Role['availableCampTable'] or availableCamp
+		local immortalCamp = nil
+		if ImmortalFarm and ImmortalFarm.SelectBestFarmCamp and avail and #avail > 0 then
+			local okC, picked = pcall(ImmortalFarm.SelectBestFarmCamp, bot, avail)
+			if okC and picked then immortalCamp = picked end
+		end
+
+		if immortalCamp then
+			preferedCamp = immortalCamp
 		else
-			preferedCamp = J.Site.GetClosestNeutralSpwan(bot, availableCamp);
+			local old = preferedCamp
+			if old then
+				local oldDist = old and GetUnitToLocationDistance(bot, old.cattr.location) or 9e9
+				local nearest = J.Site.GetClosestNeutralSpwan(bot, avail)
+				if nearest then
+					local newDist = GetUnitToLocationDistance(bot, nearest.cattr.location)
+					-- switch if we save >800 units or ETA improves a lot and danger isn’t worse
+					if newDist + 200 < oldDist and not J.Site.IsCampDangerous(bot, nearest) then
+						preferedCamp = nearest
+					end
+				end
+			else
+				preferedCamp = J.Site.GetClosestNeutralSpwan(bot, availableCamp);
+			end
 		end
 	end
 	
@@ -606,6 +620,15 @@ function Think()
 		local targetFarmLoc = preferedCamp.cattr.location;
 		local cDist = GetUnitToLocationDistance(bot, targetFarmLoc);
 		local nNeutrals = bot:GetNearbyCreeps(900, true);
+
+		-- Self-stacking at :53-:55 when camp can't die before :00 respawn!
+		if ImmortalFarm and ImmortalFarm.ShouldSelfStackCamp and cDist <= 550 and #nNeutrals >= 2 then
+			local okSt, pullLoc = pcall(ImmortalFarm.ShouldSelfStackCamp, bot, targetFarmLoc, nNeutrals)
+			if okSt and pullLoc then
+				bot:Action_MoveToLocation(pullLoc)
+				return
+			end
+		end
 
 		-- Don't steal farm from an ally already at this camp
 		local nAllyNearCamp = J.GetAlliesNearLoc(targetFarmLoc, 800)

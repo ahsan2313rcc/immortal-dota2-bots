@@ -25,6 +25,7 @@
 
 local U  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
 local CC = require(GetScriptDirectory() .. "/ImmortalAI/combo_coordinator")
+local CM = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
 
 local SC = {}
 
@@ -222,23 +223,30 @@ local function tryProactiveAllySaves(bot, allies, enemies)
     local bLoc = bot:GetLocation()
 
     -- Find most endangered real hero ally
-    local saveTarget, saveUrgency, isMad, isInHardUlt = nil, 0, false, false
+    local saveTarget, saveUrgency, isMad, isInHardUlt, saveCalc = nil, 0, false, false, nil
     for i = 1, #allies do
         local a = allies[i]
         if U.IsRealHero(a) then
             local hpPct = U.GetHealthPct(a)
             local mad = U.HasAnyModifier(a, BEX_MADNESS_MODS)
             local hardUlt = U.HasAnyModifier(a, ALLY_LETHAL_CONTROL)
+            local calc = CM.EvaluateAllySaveUrgency(a, enemies, 2.0)
             local urgency = 0
             if mad then urgency = urgency + 85 end
             if hardUlt then urgency = urgency + 90 end
-            if hpPct < 0.24 then urgency = urgency + 110
-            elseif hpPct < 0.36 and #enemies >= 1 then urgency = urgency + 55 end
+            if calc.urgentSave then
+                urgency = urgency + 115 + math.min(60, math.floor(calc.lethalRatio * 40))
+            elseif calc.needsSave then
+                urgency = urgency + 62 + math.min(35, math.floor(calc.lethalRatio * 25))
+            end
+            if hpPct < 0.24 then urgency = urgency + 100
+            elseif hpPct < 0.36 and #enemies >= 1 then urgency = urgency + 45 end
             if urgency > saveUrgency then
                 saveUrgency = urgency
                 saveTarget = a
                 isMad = mad
                 isInHardUlt = hardUlt
+                saveCalc = calc
             end
         end
     end
@@ -246,46 +254,47 @@ local function tryProactiveAllySaves(bot, allies, enemies)
 
     local dist = U.Dist2D(bLoc, saveTarget:GetLocation())
     local hpPct = U.GetHealthPct(saveTarget)
+    local isLethalIncoming = (saveCalc ~= nil and saveCalc.urgentSave)
 
-    -- Dazzle Shallow Grave
+    -- Dazzle Shallow Grave (triggers on lethal incoming burst OR <26% HP!)
     local grave = castReady(bot, "dazzle_shallow_grave")
-    if grave and hpPct < 0.26 and dist <= (grave:GetCastRange() or 900) + 50 then
+    if grave and (hpPct < 0.26 or (isLethalIncoming and hpPct < 0.42)) and dist <= (grave:GetCastRange() or 900) + 50 then
         bot:Action_UseAbilityOnEntity(grave, saveTarget)
         return true
     end
 
-    -- Oracle False Promise (saves low-HP allies AND strong-dispels Bex Madness / hard CC!)
+    -- Oracle False Promise (saves allies facing lethal burst AND strong-dispels Bex Madness / hard CC!)
     local fp = castReady(bot, "oracle_false_promise")
-    if fp and (hpPct < 0.32 or isMad or isInHardUlt) and dist <= (fp:GetCastRange() or 850) + 50 then
+    if fp and (hpPct < 0.32 or isLethalIncoming or isMad or isInHardUlt) and dist <= (fp:GetCastRange() or 850) + 50 then
         bot:Action_UseAbilityOnEntity(fp, saveTarget)
         return true
     end
 
-    -- Abaddon Aphotic Shield (strong-dispels Bex Madness, stuns, hexes!)
+    -- Abaddon Aphotic Shield (strong-dispels Bex Madness, stuns, hexes, or blocks incoming burst!)
     local shield = castReady(bot, "abaddon_aphotic_shield")
-    if shield and (isMad or U.IsHardDisabled(saveTarget) or hpPct < 0.42) and dist <= (shield:GetCastRange() or 550) + 50 then
+    if shield and (isMad or isLethalIncoming or U.IsHardDisabled(saveTarget) or hpPct < 0.45) and dist <= (shield:GetCastRange() or 550) + 50 then
         bot:Action_UseAbilityOnEntity(shield, saveTarget)
         return true
     end
 
-    -- Shadow Demon Disruption save (hides ally caught in Duel / Chrono / Scythe / Doom!)
+    -- Shadow Demon Disruption save (hides ally caught in Duel / Chrono / Scythe / Doom / lethal burst!)
     local disrupt = castReady(bot, "shadow_demon_disruption")
-    if disrupt and (isInHardUlt or hpPct < 0.22) and dist <= (disrupt:GetCastRange() or 650) + 50 then
+    if disrupt and (isInHardUlt or isLethalIncoming or hpPct < 0.24) and dist <= (disrupt:GetCastRange() or 650) + 50 then
         bot:Action_UseAbilityOnEntity(disrupt, saveTarget)
         return true
     end
 
-    -- Vengeful Spirit Nether Swap save (pulls ally out of Black Hole / Chrono / Duel!)
+    -- Vengeful Spirit Nether Swap save (pulls ally out of Black Hole / Chrono / Duel / lethal burst!)
     local swap = castReady(bot, "vengefulspirit_nether_swap")
-    if swap and saveTarget ~= bot and (isInHardUlt or hpPct < 0.22)
+    if swap and saveTarget ~= bot and (isInHardUlt or isLethalIncoming or hpPct < 0.22)
         and dist >= 350 and dist <= (swap:GetCastRange() or 900) + 50 then
         bot:Action_UseAbilityOnEntity(swap, saveTarget)
         return true
     end
 
-    -- Winter Wyvern Cold Embrace (negates physical Duel / Chrono / dive burst)
+    -- Winter Wyvern Cold Embrace (negates physical Duel / Chrono / lethal burst)
     local embrace = castReady(bot, "winter_wyvern_cold_embrace")
-    if embrace and (hpPct < 0.30 or saveTarget:HasModifier("modifier_legion_commander_duel")
+    if embrace and (hpPct < 0.32 or isLethalIncoming or saveTarget:HasModifier("modifier_legion_commander_duel")
         or saveTarget:HasModifier("modifier_faceless_void_chronosphere_freeze"))
         and dist <= (embrace:GetCastRange() or 1000) + 50 then
         bot:Action_UseAbilityOnEntity(embrace, saveTarget)
@@ -294,14 +303,38 @@ local function tryProactiveAllySaves(bot, allies, enemies)
 
     -- Omniknight Repel / Guardian Angel
     local repel = castReady(bot, "omniknight_martyr") or castReady(bot, "omniknight_repel")
-    if repel and (isMad or isInHardUlt or U.IsHardDisabled(saveTarget)) and dist <= 650 then
+    if repel and (isMad or isInHardUlt or isLethalIncoming or U.IsHardDisabled(saveTarget)) and dist <= 650 then
         bot:Action_UseAbilityOnEntity(repel, saveTarget)
         return true
     end
     local ga = castReady(bot, "omniknight_guardian_angel")
-    if ga and hpPct < 0.35 and #enemies >= 2 then
+    if ga and (hpPct < 0.38 or isLethalIncoming) and #enemies >= 2 then
         if dist <= 650 then
             bot:Action_UseAbilityOnEntity(ga, saveTarget)
+            return true
+        end
+    end
+
+    -- Team Defensive Save Items (Guardian Greaves, Mekansm, Glimmer Cape, Solar Crest, Pavise)
+    if saveCalc and saveCalc.needsSave then
+        local greaves = U.FindActiveItem(bot, "item_guardian_greaves")
+        if greaves and dist <= 1150 then
+            bot:Action_UseAbility(greaves)
+            return true
+        end
+        local mek = U.FindActiveItem(bot, "item_mekansm")
+        if mek and dist <= 1150 then
+            bot:Action_UseAbility(mek)
+            return true
+        end
+        local glimmer = U.FindActiveItem(bot, "item_glimmer_cape")
+        if glimmer and dist <= 625 and (isLethalIncoming or hpPct < 0.45) then
+            bot:Action_UseAbilityOnEntity(glimmer, saveTarget)
+            return true
+        end
+        local solar = U.FindActiveItem(bot, "item_solar_crest") or U.FindActiveItem(bot, "item_pavise")
+        if solar and dist <= 950 then
+            bot:Action_UseAbilityOnEntity(solar, saveTarget)
             return true
         end
     end
