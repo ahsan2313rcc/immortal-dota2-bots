@@ -65,6 +65,13 @@ function GetDesire()
 		local okF, adj = pcall(ImmortalFarm.AdjustFarmDesire, bot, res)
 		if okF and type(adj) == "number" then res = adj end
 	end
+	if res > 0 then
+		local okH, H = pcall(require, GetScriptDirectory()..'/ImmortalAI/helpers')
+		if okH and H and H.StickyDesire then
+			local okS, stRes = pcall(H.StickyDesire, bot, "farm", res, 2.5)
+			if okS and type(stRes) == "number" then res = stRes end
+		end
+	end
 	-- J.Utils.SetCachedVars(cacheKey, res)
 	return res
 end

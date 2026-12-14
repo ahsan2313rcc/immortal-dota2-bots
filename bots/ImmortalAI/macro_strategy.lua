@@ -13,6 +13,7 @@
 
 local U   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
 local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
+local EI  = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
 
 local MS = {}
 
@@ -170,6 +171,7 @@ function MS.GetState(team, forceRefresh)
         end
     end
     local missingAliveEnemies = math.max(0, aliveEnemies - visibleEnemies)
+    local enemyUlts = EI.CountEnemyTeamfightUlts(team)
 
     st = {
         updatedAt           = now,
@@ -184,6 +186,8 @@ function MS.GetState(team, forceRefresh)
         hasAegis            = hasAegis,
         enemiesAtBase       = enemiesAtBase,
         canSiegeHighGround  = canSiegeHighGround,
+        enemyUltsDown       = enemyUlts.down,
+        enemyUltsReady      = enemyUlts.ready,
         rallyLane           = pickBestRallyLane(team),
     }
     teamStates[team] = st
@@ -223,6 +227,16 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
         if (not isHighGroundSiege) or st.canSiegeHighGround then
             d = math.max(d, 0.72) + 0.08 * timing.spikeWeight
         end
+    end
+
+    -- Enemy Cooldown Window: when >=2 enemy big teamfight ults (Black Hole/Ravage/RP/Chrono/Bex)
+    -- are on cooldown, press objectives aggressively!
+    if (st.enemyUltsDown or 0) >= 2 and lane == st.rallyLane then
+        if (not isHighGroundSiege) or st.canSiegeHighGround then
+            d = d + 0.11
+        end
+    elseif (st.enemyUltsReady or 0) >= 3 and st.posture == "BEHIND" then
+        d = d - 0.08
     end
 
     if st.posture == "DOMINATING" then

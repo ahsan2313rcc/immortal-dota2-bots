@@ -18,6 +18,12 @@ if GAMEMODE_ARDM == nil then GAMEMODE_ARDM = 20 end
 
 local okImmortalCombos, ImmortalCombos = pcall(require, GetScriptDirectory()..'/ImmortalAI/hero_combos')
 if not okImmortalCombos then ImmortalCombos = nil end
+local okImmortalIntel, ImmortalIntel = pcall(require, GetScriptDirectory()..'/ImmortalAI/enemy_intel')
+if not okImmortalIntel then ImmortalIntel = nil end
+local okImmortalSurvival, ImmortalSurvival = pcall(require, GetScriptDirectory()..'/ImmortalAI/survival')
+if not okImmortalSurvival then ImmortalSurvival = nil end
+local okImmortalBB, ImmortalBuyback = pcall(require, GetScriptDirectory()..'/ImmortalAI/buyback_logic')
+if not okImmortalBB then ImmortalBuyback = nil end
 
 if BotBuild == nil then return end
 
@@ -562,6 +568,21 @@ local function BuybackUsageComplement()
 
 	if not bot:HasBuyback() then return end
 
+	-- ImmortalAI Coordinated Buyback (prevents 1v5 rage-BB; coordinates HG/Roshan/teamfight turns)
+	if ImmortalBuyback and ImmortalBuyback.EvaluateBuyback then
+		local okBB, bbDec = pcall(ImmortalBuyback.EvaluateBuyback, bot, J.GetPosition(bot))
+		if okBB and bbDec then
+			if bbDec.shouldBuyback then
+				local okExec, didBB = pcall(ImmortalBuyback.ExecuteBuyback, bot, J.GetPosition(bot))
+				if okExec and didBB then
+					J.Role['lastbbtime'] = DotaTime()
+					return
+				end
+			elseif bbDec.reason == "no_rage_buyback_1v5" then
+				return
+			end
+		end
+	end
 
 	local ancient = GetAncient( GetTeam() )
 
@@ -8382,7 +8403,16 @@ function ItemUsageThink()
 	if bot.lastItemFrameProcessTime == nil then bot.lastItemFrameProcessTime = DotaTime() end
 	if DotaTime() > 30 and (DotaTime() - bot.lastItemFrameProcessTime < (bot.frameProcessTime * (1 + Customize.ThinkLess))) then return end
 	bot.lastItemFrameProcessTime = DotaTime()
-	if not J.IsNoItemIllution(bot) then ItemUsageComplement() end
+	if ImmortalIntel and ImmortalIntel.Update then
+		pcall(ImmortalIntel.Update, team)
+	end
+	if not J.IsNoItemIllution(bot) then
+		if ImmortalSurvival and ImmortalSurvival.TryClutchSave then
+			local okSv, didSave = pcall(ImmortalSurvival.TryClutchSave, bot)
+			if okSv and didSave then return end
+		end
+		ItemUsageComplement()
+	end
 end
 
 function AbilityUsageThink()

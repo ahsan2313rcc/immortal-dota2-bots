@@ -15,6 +15,7 @@ local U   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
 local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
 local CM  = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
 local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
+local EI  = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
 
 local TFC = {}
 
@@ -182,6 +183,15 @@ function TFC.EvaluateChase(bot, target)
     -- COMBAT DAMAGE / HEAL INSTANCE CHECK: calculate real burst vs Wand/Faerie/Mek/Save Supports!
     local commit = CM.EvaluateKillCommit(bot, target, nearAllies, nearEnemies, 4.5)
     local timing = HMP.UpdateAndGetTimingState(bot)
+    local eProf  = EI.GetEnemyProfile(target, team)
+    local kw     = EI.IsKillWindowOpen(target, team)
+
+    -- Enemy Cooldown Check: don't pointlessly chase an elusive hero whose Blink/Time Walk/Leap is READY!
+    if eProf.known and eProf.hasEscapeReady and not U.IsDisabled(target)
+        and not commit.isLethal and dist > atkRange + 280 and not hasGap then
+        return { action = "abort", desire = 0, reason = "enemy_escape_ready" }
+    end
+
     -- Abort bad chases ONLY when target has real heal/save threat OR >35% HP and we lack lethal damage!
     if not commit.shouldCommit and commit.killRatio < 0.62 and (commit.saveThreat or tHp > 0.35)
         and dist > atkRange + 260 and allyCount <= enemyCount then
@@ -196,6 +206,7 @@ function TFC.EvaluateChase(bot, target)
     local cutOffLoc = U.PointTowards(tLoc, enemyFountain, math.min(260, dist * 0.35))
     local desire = 0.72 + (1.0 - tHp) * 0.20
     if commit.isLethal then desire = desire + 0.06 end
+    if kw and kw.open then desire = desire + 0.06 end
     if st.posture == "DOMINATING" or timing.teamSpikeActive then desire = desire + 0.05 end
     if U.IsDisabled(target) then desire = desire + 0.06 end
 
@@ -249,6 +260,21 @@ function TFC.SelectTeamfightFocus(bot, enemies, allies)
                     score = score + 48 -- Guaranteed burst kill!
                 elseif commit.saveThreat and commit.saveSupport and commit.saveSupport ~= e then
                     score = score - 22 -- Nearby Dazzle/Oracle can save this hero -> prioritize killing the save support!
+                end
+
+                -- 3b. Enemy Ability & Cooldown Awareness (enemy_intel):
+                --     Punish cores with BKB/escape on CD; burst key ult holders before they cast!
+                local eProf = EI.GetEnemyProfile(e, team)
+                if eProf.known then
+                    if eProf.hasBKB and not eProf.hasBKBReady then
+                        score = score + 42
+                    end
+                    if eProf.hasAnyEscape and not eProf.hasEscapeReady then
+                        score = score + 28
+                    end
+                    if eProf.hasTeamfightUltReady then
+                        score = score + 30
+                    end
                 end
 
                 -- 4. Finish low-HP targets immediately

@@ -6,7 +6,8 @@
 -- on any enemy hero or casting a proactive ally-save!
 --------------------------------------------------------------------------------
 
-local U = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+local U  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
 
 local CM = {}
 
@@ -356,6 +357,12 @@ function CM.EvaluateKillCommit(bot, target, allies, enemyAllies, windowSec)
         killRatio = killRatio * 1.15
     end
 
+    -- Enemy Cooldown Awareness (enemy_intel): exploit BKB/escape/ult on cooldown!
+    local kw = EI.IsKillWindowOpen(target, bot:GetTeam())
+    if kw and kw.multiplier then
+        killRatio = killRatio * kw.multiplier
+    end
+
     -- Hard save support nearby requires either huge overkill OR switching focus onto the save support!
     if survival.hardSaveHero and not U.IsHardDisabled(target) and bot:GetUnitName() ~= "npc_dota_hero_axe" then
         if killRatio < 1.45 then
@@ -367,6 +374,7 @@ function CM.EvaluateKillCommit(bot, target, allies, enemyAllies, windowSec)
                 killRatio    = killRatio,
                 saveThreat   = true,
                 saveSupport  = survival.hardSaveHero,
+                killWindow   = kw,
                 reason       = "enemy_save_support_ready",
             }
         end
@@ -382,6 +390,7 @@ function CM.EvaluateKillCommit(bot, target, allies, enemyAllies, windowSec)
             killRatio    = killRatio,
             saveThreat   = true,
             saveSupport  = nil,
+            killWindow   = kw,
             reason       = "enemy_bkb_ready",
         }
     end
@@ -397,6 +406,7 @@ function CM.EvaluateKillCommit(bot, target, allies, enemyAllies, windowSec)
         killRatio    = killRatio,
         saveThreat   = saveThreat,
         saveSupport  = survival.hardSaveHero,
+        killWindow   = kw,
         reason       = isLethal and "lethal_damage_confirmed" or (shouldCommit and "cc_kill_confirmed" or "insufficient_damage_harass_only"),
     }
 end

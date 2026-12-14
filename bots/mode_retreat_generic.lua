@@ -2,6 +2,8 @@ local X = {}
 
 local J = require(GetScriptDirectory()..'/FunLib/jmz_func')
 local Customize = require(GetScriptDirectory()..'/Customize/general')
+local okImmortalSurvival, ImmortalSurvival = pcall(require, GetScriptDirectory()..'/ImmortalAI/survival')
+if not okImmortalSurvival then ImmortalSurvival = nil end
 
 local bot = GetBot()
 
@@ -778,6 +780,16 @@ function X.ConsiderCompleteItem()
         end
     end
     return 0
+end
+
+function Think()
+    if bot == nil or not bot:IsAlive() then return end
+    if bot:IsChanneling() then return end
+    if ImmortalSurvival and ImmortalSurvival.ExecuteRetreat then
+        local ok, did = pcall(ImmortalSurvival.ExecuteRetreat, bot)
+        if ok and did then return end
+    end
+    bot:Action_MoveToLocation(J.GetTeamFountain())
 end
 
 return X

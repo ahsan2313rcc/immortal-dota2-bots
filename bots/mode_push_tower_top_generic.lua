@@ -1,6 +1,8 @@
 local Push = require( GetScriptDirectory()..'/FunLib/aba_push')
 local okMS, MS = pcall(require, GetScriptDirectory()..'/ImmortalAI/macro_strategy')
 if not okMS then MS = nil end
+local okH, H = pcall(require, GetScriptDirectory()..'/ImmortalAI/helpers')
+if not okH then H = nil end
 
 local bot = GetBot()
 local botName = bot:GetUnitName()
@@ -12,6 +14,10 @@ function GetDesire()
     if MS and MS.AdjustPushDesire then
         local ok, adj = pcall(MS.AdjustPushDesire, bot, LANE_TOP, base)
         if ok and type(adj) == "number" then base = adj end
+    end
+    if H and H.StickyDesire and base > 0 then
+        local okS, stRes = pcall(H.StickyDesire, bot, "push", base, 2.5)
+        if okS and type(stRes) == "number" then base = stRes end
     end
     bot.PushLaneDesire[LANE_TOP] = base
     return base

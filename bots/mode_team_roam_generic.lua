@@ -79,6 +79,13 @@ function GetDesire()
 
     local res = GetDesireHelper()
     res = CapForLanePush(res)
+    if res > 0 then
+        local okH, H = pcall(require, GetScriptDirectory()..'/ImmortalAI/helpers')
+        if okH and H and H.StickyDesire then
+            local okS, stRes = pcall(H.StickyDesire, bot, "team_roam", res, 2.5)
+            if okS and type(stRes) == "number" then res = stRes end
+        end
+    end
 
     -- J.Utils.SetCachedVars(cacheKey, res)
     return res

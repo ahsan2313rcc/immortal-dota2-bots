@@ -16,6 +16,8 @@
 local U  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
 local CM = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
 local FS = require(GetScriptDirectory() .. "/ImmortalAI/fow_and_smoke")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local RC = require(GetScriptDirectory() .. "/ImmortalAI/rune_control")
 
 local LB = {}
 
@@ -295,6 +297,29 @@ function LB.EvaluateLaneAction(bot, isSupport)
         end
     end
 
+    -- 5b. PRIORITY 5b: Mid Wave Shove at :42–:56 Before Even-Minute Water/Power Runes!
+    if (not isSupport) and #enemyCreeps >= 1 and RC.ShouldShoveMidForRune(bot, nil) then
+        local shoveTarget = nil
+        local bestDist = 1e9
+        for i = 1, #enemyCreeps do
+            local c = enemyCreeps[i]
+            if U.IsValidEnemy(c) then
+                local d = U.Dist2D(bLoc, c:GetLocation())
+                if d <= atkRange + 360 and d < bestDist then
+                    bestDist = d
+                    shoveTarget = c
+                end
+            end
+        end
+        if shoveTarget then
+            return {
+                action = "shove_for_rune",
+                target = shoveTarget,
+                reason = "mid_shove_before_rune",
+            }
+        end
+    end
+
     -- 6. PRIORITY 6: Melee Core Creep-Aggro Pulling (3.5s CD)
     -- Pulls enemy melee creeps safely toward our ranged creep when enemies are pressuring!
     local heroKey = tostring(team) .. ":" .. tostring((bot.GetPlayerID and bot:GetPlayerID()) or (bot:GetUnitName() or "b"))
@@ -315,25 +340,33 @@ function LB.EvaluateLaneAction(bot, isSupport)
         end
     end
 
-    -- 7. PRIORITY 7: Wave-Safe Harass & Return-to-Farm Discipline!
+    -- 7. PRIORITY 7: Wave-Safe Harass & Cooldown-Window Punishing!
     -- Only harass when NO CS is about to die, <= 2 enemy creeps will aggro us,
     -- we're NOT under enemy tower, and our HP is healthy!
+    -- Punishes enemies aggressively when their key stun/nuke/escape is on cooldown (enemy_intel)!
     if (not soonCreepExists or isSupport) and myHpPct >= 0.48 and #nearEnemies >= 1 then
         local enemyCreepsAroundMe = countCreepsNear(enemyCreeps, bLoc, 520)
         local maxAggroCreeps = (atkRange >= 420) and 2 or 1
         if enemyCreepsAroundMe <= maxAggroCreeps then
-            local bestPoke, bestPokeScore = nil, -9999
+            local bestPoke, bestPokeScore, bestPokeReason = nil, -9999, "wave_safe_harass_trade"
             for i = 1, #nearEnemies do
                 local e = nearEnemies[i]
                 if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsInvulnerableOrProtected(e) then
                     local dist = U.Dist2D(bLoc, e:GetLocation())
-                    if dist <= atkRange + 140 then
+                    local eProf = EI.GetEnemyProfile(e, team)
+                    local cdPunish = eProf.known and (eProf.keySpellsDownCount >= 1) and (not eProf.hasDisableReady)
+                    local maxRange = cdPunish and (atkRange + 220) or (atkRange + 140)
+                    if dist <= maxRange then
                         local underT = isUnderEnemyTower(bot, bLoc)
-                        if not underT then
+                        -- Respect ready enemy disable if we're below 58% HP
+                        local riskyDisable = eProf.known and eProf.hasDisableReady and myHpPct < 0.58 and #nearAllies <= 1
+                        if (not underT) and (not riskyDisable) then
                             local sc = 100 - U.GetHealthPct(e) * 60 - dist * 0.05
+                            if cdPunish then sc = sc + 38 end
                             if sc > bestPokeScore then
                                 bestPokeScore = sc
                                 bestPoke = e
+                                bestPokeReason = cdPunish and "punish_enemy_cooldown_window" or "wave_safe_harass_trade"
                             end
                         end
                     end
@@ -343,7 +376,7 @@ function LB.EvaluateLaneAction(bot, isSupport)
                 return {
                     action = "harass",
                     target = bestPoke,
-                    reason = "wave_safe_harass_trade",
+                    reason = bestPokeReason,
                 }
             end
         end
@@ -367,7 +400,8 @@ function LB.ExecuteLaneAction(bot, isSupport)
         bot:Action_MoveToLocation(plan.loc)
         return true, plan
     elseif (plan.action == "kill_commit" or plan.action == "last_hit"
-        or plan.action == "deny" or plan.action == "harass") and U.IsValidUnit(plan.target) then
+        or plan.action == "deny" or plan.action == "harass"
+        or plan.action == "shove_for_rune") and U.IsValidUnit(plan.target) then
         bot:Action_AttackUnit(plan.target, true)
         return true, plan
     elseif plan.action == "creep_aggro_pull" and U.IsValidEnemy(plan.target) then

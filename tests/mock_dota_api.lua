@@ -406,6 +406,8 @@ function Mock.NewAbility(opts)
         _damageType = opts.damageType or DAMAGE_TYPE_MAGICAL,
         _manaCost = opts.manaCost or 100,
         _cooldownReady = opts.cooldownReady ~= false,
+        _cdRemaining = opts.cdRemaining or 0,
+        _cooldown = opts.cooldown or 0,
         _isPassive = opts.isPassive == true,
         _isHidden = opts.isHidden == true,
         _isUltimate = opts.isUltimate == true,
@@ -439,8 +441,10 @@ function Mock.NewAbility(opts)
     function a:GetToggleState() return self._toggleState end
     function a:GetAutoCastState() return self._autoCast end
     function a:ToggleAutoCast() self._autoCast = not self._autoCast end
-    function a:IsCooldownReady() return self._cooldownReady end
-    function a:IsFullyCastable() return self._cooldownReady and (self._isItem or self._level > 0) end
+    function a:IsCooldownReady() return self._cooldownReady and (self._cdRemaining <= 0) end
+    function a:GetCooldownTimeRemaining() return self._cdRemaining end
+    function a:GetCooldown() return self._cooldown end
+    function a:IsFullyCastable() return self:IsCooldownReady() and (self._isItem or self._level > 0) end
     function a:CanAbilityBeUpgraded() return (not self._isHidden) and (self._level < self._maxLevel) end
     function a:GetCurrentCharges() return self._charges end
     function a:GetSpecialValueInt(k) return self._specials[k] or self._damage end

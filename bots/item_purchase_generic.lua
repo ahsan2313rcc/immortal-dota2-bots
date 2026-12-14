@@ -7,6 +7,10 @@ local Item = require( GetScriptDirectory()..'/FunLib/aba_item' )
 local Role = require( GetScriptDirectory()..'/FunLib/aba_role' )
 local J = require( GetScriptDirectory()..'/FunLib/jmz_func')
 local Utils = require( GetScriptDirectory()..'/FunLib/utils')
+local okImmortalItems, ImmortalItems = pcall(require, GetScriptDirectory()..'/ImmortalAI/adaptive_items')
+if not okImmortalItems then ImmortalItems = nil end
+local okImmortalBB, ImmortalBuyback = pcall(require, GetScriptDirectory()..'/ImmortalAI/buyback_logic')
+if not okImmortalBB then ImmortalBuyback = nil end
 
 local X = {}
 
@@ -273,6 +277,14 @@ local function GeneralPurchase()
 			and bot:GetBuybackCooldown() <= 10
 	then
 		cost = itemCost + bot:GetBuybackCost() + bot:GetNetWorth() / 40 - 300
+	end
+
+	-- ImmortalAI Coordinated Buyback Reserve (cores past 35:00 or exposed HG)
+	if ImmortalBuyback and ImmortalBuyback.GetBuybackReserve and not Role.IsPvNMode() then
+		local okBB, bbRes = pcall(ImmortalBuyback.GetBuybackReserve, bot, J.GetPosition(bot))
+		if okBB and type(bbRes) == "number" and bbRes > 0 then
+			cost = math.max(cost, itemCost + bbRes)
+		end
 	end
 
 	--如果只剩下一个小配件则不留
@@ -1153,6 +1165,11 @@ function ItemPurchaseThink()
 				print("[Item] Core "..botName.." dropped "..lotusName.." (past 30min)")
 			end
 		end
+	end
+
+	-- ImmortalAI Matchup-Adaptive Counter Itemization (MKB, Silver Edge, Vessel, Pipe, Crimson, Nullifier, BKB, Lotus, Linken's, Gem)
+	if ImmortalItems and ImmortalItems.AdaptPurchaseList then
+		pcall(ImmortalItems.AdaptPurchaseList, bot, J.GetPosition(bot))
 	end
 
 	if #bot.purchaseListInReverseOrder == 0 then

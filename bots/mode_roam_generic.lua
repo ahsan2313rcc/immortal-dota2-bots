@@ -6,9 +6,14 @@ local okSmoke, ImmortalSmoke = pcall(require, GetScriptDirectory()..'/ImmortalAI
 if not okSmoke then ImmortalSmoke = nil end
 local okObj, ImmortalObj = pcall(require, GetScriptDirectory()..'/ImmortalAI/farming_and_objectives')
 if not okObj then ImmortalObj = nil end
+local okRuneCtrl, ImmortalRune = pcall(require, GetScriptDirectory()..'/ImmortalAI/rune_control')
+if not okRuneCtrl then ImmortalRune = nil end
+local okImmortalHelp, ImmortalHelp = pcall(require, GetScriptDirectory()..'/ImmortalAI/helpers')
+if not okImmortalHelp then ImmortalHelp = nil end
 local bUseImmortalPlay = false
 local immortalSmokeDir = nil
 local immortalObjDir   = nil
+local immortalRuneGankDir = nil
 
 local bot = GetBot()
 local botName = bot:GetUnitName()
@@ -62,6 +67,10 @@ function GetDesire()
 	-- local cachedVar = J.Utils.GetCachedVars(cacheKey, 0.5 * (1 + Customize.ThinkLess))
 	-- if DotaTime() > 30 and cachedVar ~= nil then return cachedVar end
 	local res = GetDesireHelper()
+	if ImmortalHelp and ImmortalHelp.StickyDesire and res > 0 then
+		local okS, stRes = pcall(ImmortalHelp.StickyDesire, bot, "roam", res, 2.5)
+		if okS and type(stRes) == "number" then res = stRes end
+	end
 	-- J.Utils.SetCachedVars(cacheKey, res)
 	return res
 end
@@ -154,9 +163,10 @@ function GetDesireHelper()
 	-- 	bot:SetTarget( nAttackTarget )
 	-- end
 
-	immortalSmokeDir = nil
-	immortalObjDir   = nil
-	bUseImmortalPlay = false
+	immortalSmokeDir    = nil
+	immortalObjDir      = nil
+	immortalRuneGankDir = nil
+	bUseImmortalPlay    = false
 
 	-- Coordinated 3-4 Man Smoke-Gank Rally (Item-Timing / Playmaker Ult / Comeback Smoke!)
 	if ImmortalSmoke and ImmortalSmoke.GetSmokeDirective then
@@ -164,6 +174,15 @@ function GetDesireHelper()
 		if okS and sDir and sDir.active and sDir.desire > 0 then
 			immortalSmokeDir = sDir
 			return Clamp(sDir.desire, 0, 0.94)
+		end
+	end
+
+	-- Power Rune -> Sidelane Gank Conversion (Haste / DD / Invis / Arcane!)
+	if ImmortalRune and ImmortalRune.EvaluateRuneGank then
+		local okRG, rgDir = pcall(ImmortalRune.EvaluateRuneGank, bot, J.GetPosition(bot))
+		if okRG and rgDir and rgDir.active and rgDir.desire > 0 then
+			immortalRuneGankDir = rgDir
+			return Clamp(rgDir.desire, 0, 0.90)
 		end
 	end
 
@@ -193,6 +212,21 @@ function Think()
 	if immortalSmokeDir and ImmortalSmoke and ImmortalSmoke.ExecuteSmokeDirective then
 		local okES, didSmoke = pcall(ImmortalSmoke.ExecuteSmokeDirective, bot, immortalSmokeDir)
 		if okES and didSmoke then return end
+	end
+
+	if immortalRuneGankDir and immortalRuneGankDir.active then
+		if J.IsValidHero(immortalRuneGankDir.target) and immortalRuneGankDir.target:CanBeSeen() then
+			local d = GetUnitToUnitDistance(bot, immortalRuneGankDir.target)
+			if d <= (bot:GetAttackRange() or 150) + 350 then
+				bot:Action_AttackUnit(immortalRuneGankDir.target, true)
+			else
+				bot:Action_MoveToLocation(immortalRuneGankDir.target:GetLocation())
+			end
+			return
+		elseif immortalRuneGankDir.loc then
+			bot:Action_MoveToLocation(immortalRuneGankDir.loc)
+			return
+		end
 	end
 
 	if immortalObjDir and immortalObjDir.active and immortalObjDir.loc then

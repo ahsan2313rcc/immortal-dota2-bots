@@ -2,6 +2,11 @@ local X = {}
 local J = require(GetScriptDirectory()..'/FunLib/jmz_func')
 local Customize = require(GetScriptDirectory()..'/Customize/general')
 Customize.ThinkLess = Customize.Enable and Customize.ThinkLess or 1
+local okRuneCtrl, ImmortalRune = pcall(require, GetScriptDirectory()..'/ImmortalAI/rune_control')
+if not okRuneCtrl then ImmortalRune = nil end
+local okImmortalHelp, ImmortalHelp = pcall(require, GetScriptDirectory()..'/ImmortalAI/helpers')
+if not okImmortalHelp then ImmortalHelp = nil end
+local immortalRuneLoc = nil
 
 local bot = GetBot()
 
@@ -57,6 +62,23 @@ local nShrineOfWisdomTeam = TEAM_RADIANT
 -- GetDesire  (reference structure, with local additions)
 --------------------------------------------------------------------
 function GetDesire()
+	immortalRuneLoc = nil
+	local res = GetDesireHelper()
+	if ImmortalRune and ImmortalRune.EvaluateRuneDesire then
+		local okR, adj, rLoc = pcall(ImmortalRune.EvaluateRuneDesire, bot, J.GetPosition(bot), res)
+		if okR and type(adj) == "number" then
+			res = adj
+			immortalRuneLoc = rLoc
+		end
+	end
+	if ImmortalHelp and ImmortalHelp.StickyDesire then
+		local okS, stRes = pcall(ImmortalHelp.StickyDesire, bot, "rune", res, 2.0)
+		if okS and type(stRes) == "number" then res = stRes end
+	end
+	return res
+end
+
+function GetDesireHelper()
 	X.InitRune()
 
 	if (DotaTime() > 2 * 60 and DotaTime() < 6 * 60 and GetUnitToLocationDistance(bot, GetRuneSpawnLocation(RUNE_POWERUP_2)) < 80) then
@@ -256,6 +278,15 @@ function Think()
 	or bot:GetCurrentActionType() == BOT_ACTION_TYPE_PICK_UP_RUNE
 	then
 		return
+	end
+
+	-- ImmortalAI Pre-Spawn Power/Water Rune Positioning & Split River Contest
+	if immortalRuneLoc ~= nil then
+		local distR = GetUnitToLocationDistance(bot, immortalRuneLoc)
+		if distR > 160 then
+			bot:Action_MoveToLocation(immortalRuneLoc)
+			return
+		end
 	end
 
 	-- Wisdom Rune

@@ -301,4 +301,58 @@ function H.EvaluateLocalFight(bot, radius)
     }
 end
 
+--------------------------------------------------------------------------------
+-- Mode-Switch Hysteresis (prevents farm / push / roam / team_roam stuttering)
+--------------------------------------------------------------------------------
+local stickyState = {} -- [botKey] = { modeKey = str, since = t, lastSeen = t }
+
+function H.ResetStickyForTest()
+    stickyState = {}
+end
+
+function H.StickyDesire(bot, modeKey, desire, minCommitSec)
+    if not H.IsValidUnit(bot) or type(desire) ~= "number" then return desire end
+    if desire <= 0.05 then return desire end
+
+    local now = (DotaTime and DotaTime()) or (GameTime and GameTime()) or 0
+    minCommitSec = minCommitSec or 2.5
+    local bKey = (bot.GetPlayerID and bot:GetPlayerID()) or bot:GetUnitName()
+    local st = stickyState[bKey]
+
+    -- Detect current active mode matches this modeKey OR previous winning commitment
+    local activeMode = bot.GetActiveMode and bot:GetActiveMode() or nil
+    local matchesActive = false
+    if activeMode ~= nil then
+        if modeKey == "farm" and activeMode == BOT_MODE_FARM then matchesActive = true
+        elseif modeKey == "roam" and activeMode == BOT_MODE_ROAM then matchesActive = true
+        elseif modeKey == "team_roam" and activeMode == BOT_MODE_TEAM_ROAM then matchesActive = true
+        elseif modeKey == "rune" and activeMode == BOT_MODE_RUNE then matchesActive = true
+        elseif modeKey == "push" and (activeMode == BOT_MODE_PUSH_TOWER_TOP
+            or activeMode == BOT_MODE_PUSH_TOWER_MID
+            or activeMode == BOT_MODE_PUSH_TOWER_BOT) then
+            matchesActive = true
+        end
+    end
+
+    if matchesActive then
+        if not st or st.modeKey ~= modeKey then
+            stickyState[bKey] = { modeKey = modeKey, since = now, lastSeen = now }
+            st = stickyState[bKey]
+        else
+            st.lastSeen = now
+        end
+    end
+
+    -- Apply small stickiness bonus while committed (capped at 0.90 so emergencies always override)
+    if st and st.modeKey == modeKey
+        and (now - st.lastSeen) <= 1.2
+        and (now - st.since) <= minCommitSec
+        and desire >= 0.35
+    then
+        return math.min(0.90, desire + 0.06)
+    end
+
+    return desire
+end
+
 return H

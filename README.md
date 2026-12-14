@@ -62,7 +62,25 @@
 14. **Gold/XP Maximizer & Objective Translator (`bots/ImmortalAI/farming_and_objectives.lua`)**
     - Routes `ancient_flash` cores into Triangle Ancient loops + `:53` self-stacking, keeps cores FoW-safe when behind or near an item timing, and converts gold/XP/item-timing leads & won fights directly into **Roshan** (Day Bot / Night Top + early Roshan slayers), **Tormentor** (15:00+ Aghanim's Shard), **Shrines of Wisdom** (every 7:00), **Healing Lotus Pools** (every 3:00), **Towers**, and **Barracks**.
 
-15. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
+15. **Enemy Ability, Item & Cooldown Intelligence (`bots/ImmortalAI/enemy_intel.lua`)**
+    - Strictly FoW-legal observation of every visible enemy hero's abilities, items, mana, cast ranges, and cooldowns — remembering exact countdown timers even after the enemy walks into Fog of War.
+    - Drives **kill-window exploitation** in `combat_math.lua`, `teamfight_and_chase.lua`, `fow_and_smoke.lua`, and `laning_brain.lua` (focuses BKB-down & escape-down cores, punishes lane opponents when stuns are on CD, aborts fruitless chases against ready Blink/Time Walk/Leap, and pushes aggressively when ≥ 2 enemy teamfight ultimates are on cooldown).
+
+16. **Matchup-Adaptive Counter Itemization (`bots/ImmortalAI/adaptive_items.lua`)**
+    - Dynamically injects role-appropriate counter items based on enemy heroes and observed enemy items — **MKB** vs evasion/Butterfly, **Silver Edge** vs passives (Bristleback/Huskar/Timber/Spectre/PA/Tide), **Spirit Vessel / Skadi / Shiva's** vs regen/healers, **Nullifier** vs Ghost/Aeon/Glimmer/Force/Necro/WR, **Pipe** vs magic-heavy drafts, **Crimson Guard** vs illusions/summons, **early BKB / Linken's / Lotus / Manta** vs heavy CC/BKB-pierce/silences, **Halberd** vs right-clickers, and **Gem** vs invis — with team-wide deduplication so teammates never double-buy Pipe, Crimson, Vessel, Lotus, or Gem.
+
+17. **Immortal Retreat, Fog/Tree Juking & Clutch Survival (`bots/ImmortalAI/survival.lua`)**
+    - Replaces straight-line fountain retreats with threat-scored pathing toward healthy allies, friendly towers, and tree-line fog breaks away from flankers.
+    - Combat-math + enemy-intel clutch survival: instant lethal **Cheese / Magic Wand / Faerie Fire / Satanic**, reactive **BKB** vs ready enemy disables & incoming projectiles, self-dispels (**Manta / Lotus / Greaves**), **Glimmer / Ghost Scepter / Eul's**, escape **Blink / Force Staff**, and **BKB-TP / cooldown-aware TP** out when enemy interrupts are on cooldown.
+
+18. **Mid Rune Control, Wave Shove & Power-Rune Gank Conversion (`bots/ImmortalAI/rune_control.lua`)**
+    - Mid shoves the wave at **`:42–:56`** before even-minute Water (2:00/4:00) and Power (6:00+) runes, pre-positions with split Pos 4 river coverage at **`:52–:59`**, and converts **Haste / Double Damage / Invis / Arcane / Shield** runes directly into sidelane ganks targeting enemies with open kill windows.
+
+19. **Coordinated Late-Game Buyback & Mode Hysteresis (`bots/ImmortalAI/buyback_logic.lua`, `bots/ImmortalAI/helpers.lua`)**
+    - Cores reserve buyback gold past 35:00 (or 28:00 when highground is exposed), coordinate team buybacks for Ancient defense, highground turns, and Roshan contests, and refuse 1v5 rage-buybacks.
+    - `StickyDesire` mode-switch hysteresis prevents bots from stuttering between farm, push, roam, rune, and team-roam desires.
+
+20. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
     - Zero FoW cheats or unfair economy boosts; all bots appear with **`.Immortal`** names (e.g., `Yatoro.Immortal`, `Collapse.Immortal`).
 
 ---

@@ -16,6 +16,7 @@
 local U   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
 local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
 local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
+local EI  = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
 
 local FS = {}
 
@@ -237,6 +238,10 @@ local function pickSmokeHuntTarget(team)
                 local prof = HMP.GetProfile(e.heroName)
                 if prof.farmStyle == "ancient_flash" or prof.farmStyle == "elusive_split" then
                     sc = sc + 30 -- Priority gank onto enemy scaling carry!
+                end
+                local kw = EI.IsKillWindowOpen(e.heroName, team)
+                if kw and kw.open then
+                    sc = sc + 38 -- Exploit enemy BKB / escape on cooldown!
                 end
                 if U.Dist2D(e.loc, U.GetTeamFountain(enemyTeam)) < 2600 then
                     sc = sc - 80 -- Don't smoke straight into enemy fountain!

@@ -978,6 +978,350 @@ local tormDir = FO.EvaluateObjectiveRoam(a1)
 assertTrue(tormDir.active and tormDir.kind == "tormentor", "ObjectiveTranslator rallies for 15:00 Tormentor Shard")
 end
 
+--------------------------------------------------------------------------------
+-- 16. Enemy Ability, Item & Cooldown Intelligence (enemy_intel.lua)
+--------------------------------------------------------------------------------
+do
+section("16. Enemy Ability, Item & Cooldown Intelligence")
+local EI  = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local CM  = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
+local TFC = require(GetScriptDirectory() .. "/ImmortalAI/teamfight_and_chase")
+local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local LB  = require(GetScriptDirectory() .. "/ImmortalAI/laning_brain")
+EI.ResetForTest(); MS.ResetForTest(); TFC.ResetForTest(); LB.ResetForTest()
+
+Mock.world.gameTime = 1200; Mock.world.dotaTime = 1200
+local mySven = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 15,
+    hp = 2000, maxHp = 2000, attackDmg = 170, attackRange = 150, loc = Vector(0, 0, 128),
+    abilities = {
+        Mock.NewAbility({ name = "sven_storm_bolt", level = 4, damage = 320, castRange = 600 }),
+    },
+})
+Mock.world.currentBot = mySven
+
+-- Enemy Anti-Mage with Blink ON COOLDOWN (6s) and BKB ON COOLDOWN (70s)
+local amBlink = Mock.NewAbility({ name = "antimage_blink", level = 4, cdRemaining = 6, cooldown = 8, cooldownReady = false })
+local amBkb   = Mock.NewAbility({ name = "item_black_king_bar", isItem = true, cdRemaining = 70, cooldown = 90, cooldownReady = false })
+local enemyAM = Mock.NewUnit({
+    name = "npc_dota_hero_antimage", team = TEAM_DIRE, pid = 5, level = 15,
+    hp = 1400, maxHp = 1600, loc = Vector(500, 0, 128), canBeSeen = true,
+    abilities = { amBlink },
+    items = { [0] = amBkb },
+})
+-- Enemy Enigma & Tidehunter with big teamfight ults ON COOLDOWN
+local bhAb  = Mock.NewAbility({ name = "enigma_black_hole", level = 2, isUltimate = true, cdRemaining = 140, cooldown = 180, cooldownReady = false })
+local ravAb = Mock.NewAbility({ name = "tidehunter_ravage", level = 2, isUltimate = true, cdRemaining = 120, cooldown = 150, cooldownReady = false })
+local enemyEnigma = Mock.NewUnit({
+    name = "npc_dota_hero_enigma", team = TEAM_DIRE, pid = 6, level = 14,
+    hp = 1300, maxHp = 1300, loc = Vector(800, 200, 128), canBeSeen = true,
+    abilities = { bhAb },
+})
+local enemyTide = Mock.NewUnit({
+    name = "npc_dota_hero_tidehunter", team = TEAM_DIRE, pid = 7, level = 14,
+    hp = 2200, maxHp = 2200, loc = Vector(900, -200, 128), canBeSeen = true,
+    abilities = { ravAb },
+})
+Mock.world.heroes = { mySven, enemyAM, enemyEnigma, enemyTide }
+Mock.world.creeps = {}
+Mock.world.towers = {}
+
+EI.Update(TEAM_RADIANT, true)
+local amProf = EI.GetEnemyProfile(enemyAM, TEAM_RADIANT)
+assertTrue(amProf.known and (not amProf.hasEscapeReady) and (not amProf.hasBKBReady),
+    "EnemyIntel observes AM Blink and BKB are both on cooldown")
+assertTrue(amProf.bkbCdRemaining >= 65 and amProf.escapeCdRemaining >= 5,
+    "EnemyIntel records accurate remaining cooldowns")
+
+-- Now AM walks into Fog of War and 20s pass -> still remembers BKB ~50s CD legally!
+enemyAM._canBeSeen = false
+Mock.world.gameTime = 1220; Mock.world.dotaTime = 1220
+EI.Update(TEAM_RADIANT, true)
+local bkbRemFog = EI.GetAbilityCooldownRemaining(enemyAM, "item_black_king_bar", TEAM_RADIANT)
+assertTrue(bkbRemFog >= 45 and bkbRemFog <= 55,
+    "EnemyIntel tracks BKB cooldown countdown legally while enemy is in Fog of War")
+
+-- Reset time to 1201 while AM is visible -> Kill window should be WIDE OPEN!
+Mock.world.gameTime = 1201; Mock.world.dotaTime = 1201
+enemyAM._canBeSeen = true
+EI.Update(TEAM_RADIANT, true)
+local kw = EI.IsKillWindowOpen(enemyAM, TEAM_RADIANT)
+assertTrue(kw.open and kw.multiplier >= 1.25, "EnemyIntel opens kill window when AM Blink & BKB are down")
+
+-- Teamfight ult count detects 2 big ults down -> macro_strategy boosts push desire!
+local ults = EI.CountEnemyTeamfightUlts(TEAM_RADIANT)
+assertEq(ults.down, 2, "EnemyIntel detects 2 enemy teamfight ults on cooldown (Black Hole + Ravage)")
+MS.ResetForTest()
+local stDown = MS.GetState(TEAM_RADIANT, true)
+assertEq(stDown.enemyUltsDown, 2, "MacroStrategy exposes enemyUltsDown = 2 in team state")
+
+-- Teamfight focus prefers BKB-down AM over tanky Tidehunter!
+local focusTarget = TFC.SelectTeamfightFocus(mySven, { enemyTide, enemyAM }, { mySven })
+assertEq(focusTarget, enemyAM, "TeamfightFocus prioritizes BKB-down + escape-down Anti-Mage over Tidehunter")
+
+-- When AM Blink IS ready (1v1) and AM is far away & healthy -> chase aborts with enemy_escape_ready!
+amBlink._cdRemaining = 0; amBlink._cooldownReady = true
+amBkb._cdRemaining = 0; amBkb._cooldownReady = true
+enemyAM._loc = Vector(750, 0, 128)
+enemyAM._hp = 1200
+Mock.world.heroes = { mySven, enemyAM }
+Mock.world.gameTime = 1203; Mock.world.dotaTime = 1203
+EI.Update(TEAM_RADIANT, true)
+local chasePlan = TFC.EvaluateChase(mySven, enemyAM)
+assertEq(chasePlan.action, "abort", "SmartChase aborts chasing AM when Blink is ready and not lethal")
+assertEq(chasePlan.reason, "enemy_escape_ready", "SmartChase abort reason identifies ready enemy escape")
+
+-- Laning brain punishes enemy Lion whose Earth Spike stun is on cooldown!
+Mock.world.gameTime = 180; Mock.world.dotaTime = 180
+EI.ResetForTest(); LB.ResetForTest()
+local myLina = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, level = 4,
+    hp = 680, maxHp = 700, attackDmg = 60, attackRange = 670, loc = Vector(0, 0, 128), lane = LANE_MID,
+})
+local enemyLion = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 8, level = 4,
+    hp = 520, maxHp = 600, loc = Vector(720, 0, 128), canBeSeen = true,
+    abilities = {
+        Mock.NewAbility({ name = "lion_impale", level = 2, cdRemaining = 10, cooldown = 12, cooldownReady = false }),
+    },
+})
+Mock.world.currentBot = myLina
+Mock.world.heroes = { myLina, enemyLion }
+Mock.world.creeps = {}
+EI.Update(TEAM_RADIANT, true)
+local lanePlan = LB.EvaluateLaneAction(myLina, false)
+assertEq(lanePlan.action, "harass", "LaningBrain harasses enemy when key disable is on cooldown")
+assertEq(lanePlan.reason, "punish_enemy_cooldown_window", "LaningBrain tags harass as cooldown-window punish")
+end
+
+--------------------------------------------------------------------------------
+-- 17. Matchup-Adaptive Counter Itemization (adaptive_items.lua)
+--------------------------------------------------------------------------------
+do
+section("17. Matchup-Adaptive Counter Itemization")
+local AI = require(GetScriptDirectory() .. "/ImmortalAI/adaptive_items")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+AI.ResetForTest(); EI.ResetForTest()
+
+Mock.world.gameTime = 900; Mock.world.dotaTime = 900
+local carry = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, loc = Vector(0, 0, 128) })
+carry.purchaseListInReverseOrder = { "item_daedalus", "item_black_king_bar", "item_power_treads" }
+local pos3  = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, loc = Vector(100, 0, 128) })
+pos3.purchaseListInReverseOrder = { "item_blink", "item_phase_boots" }
+local pos4  = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 3, loc = Vector(200, 0, 128) })
+pos4.purchaseListInReverseOrder = { "item_blink", "item_tranquil_boots" }
+
+local ePA     = Mock.NewUnit({ name = "npc_dota_hero_phantom_assassin", team = TEAM_DIRE, pid = 5, canBeSeen = true })
+local eHuskar = Mock.NewUnit({ name = "npc_dota_hero_huskar", team = TEAM_DIRE, pid = 6, canBeSeen = true })
+local eZeus   = Mock.NewUnit({ name = "npc_dota_hero_zuus", team = TEAM_DIRE, pid = 7, canBeSeen = true })
+local eBex    = Mock.NewUnit({ name = "npc_dota_hero_bex", team = TEAM_DIRE, pid = 8, canBeSeen = true,
+    items = { [0] = Mock.NewAbility({ name = "item_ghost", isItem = true }), [1] = Mock.NewAbility({ name = "item_aeon_disk", isItem = true }) } })
+Mock.world.heroes = { carry, pos3, pos4, ePA, eHuskar, eZeus, eBex }
+Mock.world.currentBot = carry
+EI.Update(TEAM_RADIANT, true)
+
+local carryPick = AI.AdaptPurchaseList(carry, 1, true)
+assertTrue(carryPick ~= nil and carryPick.item == "item_monkey_king_bar",
+    "AdaptiveItems injects MKB for Pos 1 carry vs Phantom Assassin evasion")
+
+local pos4Pick = AI.AdaptPurchaseList(pos4, 4, true)
+assertTrue(pos4Pick ~= nil and pos4Pick.item == "item_spirit_vessel",
+    "AdaptiveItems injects Spirit Vessel for Pos 4 vs Huskar + Bex healing")
+
+-- Team deduplication: Pos 3 should NOT get a duplicate Spirit Vessel -> should get Pipe vs Zeus + Bex!
+local pos3Pick = AI.AdaptPurchaseList(pos3, 3, true)
+assertTrue(pos3Pick ~= nil and pos3Pick.item ~= "item_spirit_vessel",
+    "AdaptiveItems deduplicates team-unique Spirit Vessel across teammates")
+assertTrue(pos3Pick.item == "item_pipe" or pos3Pick.item == "item_silver_edge",
+    "AdaptiveItems assigns Pipe or Silver Edge to Pos 3 vs Zeus/Bex/Huskar/PA")
+
+-- Late game Nullifier recommendation when enemy Ghost + Aeon Disk are observed!
+Mock.world.gameTime = 1400; Mock.world.dotaTime = 1400
+local carryRecs = AI.RecommendCounterItems(carry, 1)
+local hasNullifier = false
+for i = 1, #carryRecs do
+    if carryRecs[i].item == "item_nullifier" then hasNullifier = true end
+end
+assertTrue(hasNullifier, "AdaptiveItems recommends Nullifier when enemy Ghost Scepter + Aeon Disk are observed")
+end
+
+--------------------------------------------------------------------------------
+-- 18. Coordinated Late-Game Buyback & Gold Reserve (buyback_logic.lua)
+--------------------------------------------------------------------------------
+do
+section("18. Coordinated Late-Game Buyback & Gold Reserve")
+local BB = require(GetScriptDirectory() .. "/ImmortalAI/buyback_logic")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+BB.ResetForTest(); EI.ResetForTest()
+
+local anc = Mock.NewUnit({
+    name = "dota_goodguys_fort", team = TEAM_RADIANT, isHero = false, isBuilding = true,
+    hp = 4200, maxHp = 4500, loc = Vector(-5800, -5300, 256),
+})
+Mock.world.ancients = { [TEAM_RADIANT] = anc }
+Mock.world.towers = {}
+
+-- 1. Core reserves buyback gold past 35:00
+Mock.world.gameTime = 2200; Mock.world.dotaTime = 2200
+local core = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, alive = true,
+    buybackCost = 1400, hasBuyback = true, respawnTime = 65,
+})
+local dAlly1 = Mock.NewUnit({ name = "npc_dota_hero_lina",   team = TEAM_RADIANT, pid = 1, alive = false })
+local dAlly2 = Mock.NewUnit({ name = "npc_dota_hero_mars",   team = TEAM_RADIANT, pid = 2, alive = false })
+local dAlly3 = Mock.NewUnit({ name = "npc_dota_hero_lion",   team = TEAM_RADIANT, pid = 3, alive = false })
+local dAlly4 = Mock.NewUnit({ name = "npc_dota_hero_dazzle", team = TEAM_RADIANT, pid = 4, alive = false })
+Mock.world.currentBot = core
+local resCore = BB.GetBuybackReserve(core, 1)
+assertTrue(resCore >= 1400, "BuybackLogic reserves buyback gold for cores past 35:00")
+
+-- 2. Never rage-buyback 1v5 when 4 enemies are at base, 0 allies alive, Ancient healthy!
+core._alive = false
+local e1 = Mock.NewUnit({ name = "npc_dota_hero_axe",   team = TEAM_DIRE, pid = 5, loc = Vector(-5200, -4900, 256) })
+local e2 = Mock.NewUnit({ name = "npc_dota_hero_lina",  team = TEAM_DIRE, pid = 6, loc = Vector(-5100, -4900, 256) })
+local e3 = Mock.NewUnit({ name = "npc_dota_hero_sniper",team = TEAM_DIRE, pid = 7, loc = Vector(-5300, -4800, 256) })
+local e4 = Mock.NewUnit({ name = "npc_dota_hero_lion",  team = TEAM_DIRE, pid = 8, loc = Vector(-5000, -5000, 256) })
+Mock.world.heroes = { core, dAlly1, dAlly2, dAlly3, dAlly4, e1, e2, e3, e4 }
+local dec1v5 = BB.EvaluateBuyback(core, 1)
+assertTrue(not dec1v5.shouldBuyback and dec1v5.reason == "no_rage_buyback_1v5",
+    "BuybackLogic refuses 1v5 rage-buyback into 4 enemies with no allies alive")
+
+-- 3. DOES buyback when Ancient is critically low (<72%) OR teammates are alive to fight!
+anc._hp = 2400
+local decCrit = BB.EvaluateBuyback(core, 1)
+assertTrue(decCrit.shouldBuyback and decCrit.reason == "defend_ancient_critical",
+    "BuybackLogic triggers critical Ancient defense buyback")
+
+local didBB = BB.ExecuteBuyback(core, 1)
+assertTrue(didBB and core:IsAlive(), "ExecuteBuyback invokes ActionImmediate_Buyback")
+end
+
+--------------------------------------------------------------------------------
+-- 19. Immortal Retreat, Fog-Juking & Clutch Survival (survival.lua)
+--------------------------------------------------------------------------------
+do
+section("19. Immortal Retreat, Fog-Juking & Clutch Survival")
+local SV = require(GetScriptDirectory() .. "/ImmortalAI/survival")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+EI.ResetForTest()
+
+Mock.world.gameTime = 1500; Mock.world.dotaTime = 1500
+local bkbItem = Mock.NewAbility({ name = "item_black_king_bar", isItem = true, cooldownReady = true })
+local hero = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 15,
+    hp = 620, maxHp = 1800, loc = Vector(0, 0, 128), mode = BOT_MODE_RETREAT,
+    items = { [0] = bkbItem },
+})
+local lion = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 5, level = 12,
+    hp = 1100, maxHp = 1100, loc = Vector(450, 0, 128), canBeSeen = true,
+    abilities = {
+        Mock.NewAbility({ name = "lion_impale", level = 4, castRange = 650, cooldownReady = true }),
+    },
+    attackTarget = hero,
+})
+Mock.world.currentBot = hero
+Mock.world.heroes = { hero, lion }
+Mock.world.towers = {}
+EI.Update(TEAM_RADIANT, true)
+
+local usedBkb, actBkb = SV.TryClutchSave(hero)
+assertTrue(usedBkb and actBkb == "clutch_bkb",
+    "Survival pops reactive BKB when visible enemy has ready disable during retreat/burst")
+
+-- Now test Magic Wand clutch save at critical lethal HP
+local wandHero = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, level = 10,
+    hp = 190, maxHp = 1000, loc = Vector(0, 0, 128), mode = BOT_MODE_RETREAT,
+    items = { [0] = Mock.NewAbility({ name = "item_magic_wand", isItem = true, charges = 14, cooldownReady = true }) },
+})
+lion._attackTarget = wandHero
+Mock.world.currentBot = wandHero
+Mock.world.heroes = { wandHero, lion }
+local usedWand, actWand = SV.TryClutchSave(wandHero)
+assertTrue(usedWand and actWand == "clutch_wand",
+    "Survival pops 14-charge Magic Wand at lethal HP threshold")
+
+-- Smart retreat moves toward healthy ally away from flanker rather than walking into flanker!
+local flanker = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_DIRE, pid = 6, loc = Vector(-500, -500, 128), canBeSeen = true,
+})
+local peelAlly = Mock.NewUnit({
+    name = "npc_dota_hero_dazzle", team = TEAM_RADIANT, pid = 4, hp = 1200, maxHp = 1200, loc = Vector(500, 450, 128),
+})
+wandHero._loc = Vector(0, 0, 128)
+Mock.world.heroes = { wandHero, peelAlly, flanker }
+EI.Update(TEAM_RADIANT, true)
+local retPlan = SV.ComputeSmartRetreatLocation(wandHero)
+assertTrue(retPlan.loc.x > -100 and retPlan.loc.y > -100,
+    "SmartRetreat steers away from flanker blocking fountain line toward safe ally/angle")
+end
+
+--------------------------------------------------------------------------------
+-- 20. Mid Rune Control, Power-Rune Ganks & Mode Hysteresis
+--------------------------------------------------------------------------------
+do
+section("20. Mid Rune Control, Power-Rune Ganks & Mode Hysteresis")
+local RC = require(GetScriptDirectory() .. "/ImmortalAI/rune_control")
+local LB = require(GetScriptDirectory() .. "/ImmortalAI/laning_brain")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local H  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+EI.ResetForTest(); LB.ResetForTest(); H.ResetStickyForTest()
+
+-- 1. Mid shoves wave at 5:48 before 6:00 power rune
+Mock.world.gameTime = 348; Mock.world.dotaTime = 348
+local midHero = Mock.NewUnit({
+    name = "npc_dota_hero_storm_spirit", team = TEAM_RADIANT, pid = 1, level = 6,
+    hp = 900, maxHp = 900, mp = 500, maxMp = 600, attackDmg = 60, attackRange = 480,
+    loc = Vector(-300, -250, 128), lane = LANE_MID,
+})
+local eCreep = Mock.NewUnit({
+    name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false,
+    hp = 450, maxHp = 550, loc = Vector(-50, -50, 128),
+})
+Mock.world.currentBot = midHero
+Mock.world.heroes = { midHero }
+Mock.world.creeps = { eCreep }
+Mock.world.towers = {}
+
+assertTrue(RC.ShouldShoveMidForRune(midHero, 2), "RuneControl triggers mid wave shove at 5:48 before 6:00 power rune")
+local shovePlan = LB.EvaluateLaneAction(midHero, false)
+assertEq(shovePlan.action, "shove_for_rune", "LaningBrain executes mid shove_for_rune before rune spawn")
+
+-- 2. Pre-spawn river positioning at 5:55 boosts rune desire for Mid and Pos 4!
+Mock.world.gameTime = 355; Mock.world.dotaTime = 355
+local pos4Hero = Mock.NewUnit({
+    name = "npc_dota_hero_earth_spirit", team = TEAM_RADIANT, pid = 3, level = 4,
+    hp = 850, maxHp = 850, loc = Vector(500, -600, 128), lane = LANE_TOP,
+})
+local dMid, locMid = RC.EvaluateRuneDesire(midHero, 2, 0.0)
+local dPos4, locPos4 = RC.EvaluateRuneDesire(pos4Hero, 4, 0.0)
+assertTrue(dMid >= 0.78 and locMid ~= nil, "Mid pre-positions for 6:00 power rune at 5:55")
+assertTrue(dPos4 >= 0.76 and locPos4 ~= nil, "Pos 4 rotates to contest 6:00 power rune at 5:55")
+
+-- 3. Haste power rune converts immediately into sidelane gank!
+Mock.world.gameTime = 365; Mock.world.dotaTime = 365
+table.insert(midHero._modifiers, { name = "modifier_rune_haste", rem = 20 })
+local sideEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_drow_ranger", team = TEAM_DIRE, pid = 5, level = 5,
+    hp = 520, maxHp = 800, loc = Vector(-2800, 1800, 128), canBeSeen = true,
+})
+Mock.world.heroes = { midHero, sideEnemy }
+EI.Update(TEAM_RADIANT, true)
+local gankDir = RC.EvaluateRuneGank(midHero, 2)
+assertTrue(gankDir.active and gankDir.target == sideEnemy and gankDir.desire >= 0.85,
+    "RuneControl converts Haste rune into immediate sidelane gank directive")
+
+-- 4. Mode-switch hysteresis adds stickiness bonus to active committed mode!
+midHero._mode = BOT_MODE_FARM
+local baseD = 0.60
+local stickyD = H.StickyDesire(midHero, "farm", baseD, 2.5)
+assertTrue(stickyD > baseD + 0.04, "StickyDesire adds hysteresis bonus while committed to active mode")
+Mock.world.gameTime = 370; Mock.world.dotaTime = 370
+local expiredD = H.StickyDesire(midHero, "farm", baseD, 2.5)
+assertEq(expiredD, baseD, "StickyDesire expires cleanly after commitment window")
+end
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))
