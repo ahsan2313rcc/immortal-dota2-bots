@@ -26,6 +26,8 @@ local okImmortalBB, ImmortalBuyback = pcall(require, GetScriptDirectory()..'/Imm
 if not okImmortalBB then ImmortalBuyback = nil end
 local okImmortalOpt, ImmortalOpt = pcall(require, GetScriptDirectory()..'/ImmortalAI/combat_optimizer')
 if not okImmortalOpt then ImmortalOpt = nil end
+local okImmortalMastery, ImmortalMastery = pcall(require, GetScriptDirectory()..'/ImmortalAI/hero_mastery')
+if not okImmortalMastery then ImmortalMastery = nil end
 
 if BotBuild == nil then return end
 
@@ -8335,6 +8337,10 @@ function AbilityUsageThink()
 	if ImmortalOpt and ImmortalOpt.TryCancelWhiffOrPumpFake and not J.IsNoAbilityIllution(bot) then
 		local okPF, didPF = pcall(ImmortalOpt.TryCancelWhiffOrPumpFake, bot)
 		if okPF and didPF then return end
+	end
+	if ImmortalMastery and ImmortalMastery.ExecuteMasteryMechanics and not J.IsNoAbilityIllution(bot) then
+		local okHM, didHM = pcall(ImmortalMastery.ExecuteMasteryMechanics, bot)
+		if okHM and didHM then return end
 	end
 	if ImmortalCombos ~= nil and not J.IsNoAbilityIllution(bot) then
 		local okCombo, usedCombo = pcall(ImmortalCombos.Think, bot)

@@ -450,7 +450,7 @@ function LB.ShouldChaseKillOrReturnToFarm(bot, enemy)
     local hasReadyCatch = false
     for s = 0, 5 do
         local ab = bot.GetAbilityInSlot and bot:GetAbilityInSlot(s) or nil
-        if ab and ab.IsFullyCastable and ab:IsFullyCastable() and ab.IsTrained and ab:IsTrained() then
+        if ab and ab.IsFullyCastable and ab:IsFullyCastable() and (not ab.GetLevel or ab:GetLevel() > 0) then
             local cr = (ab.GetCastRange and ab:GetCastRange()) or 0
             if cr >= dist - 80 and cr >= 350 then
                 hasReadyCatch = true

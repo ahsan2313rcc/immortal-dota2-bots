@@ -420,6 +420,15 @@ function AI.RecommendCounterItems(bot, posRole)
         consider("item_gem", 86 + invisCount * 5, "counter_invis_gem")
     end
 
+    -- 12. Signature Hero Mastery Game-Condition Itemization (Jugg, Ember, Puck, Mars, Axe, Oracle)
+    local okHM, HM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_mastery")
+    if okHM and HM and HM.EvaluateMasteryItems then
+        local mRecs = HM.EvaluateMasteryItems(bot, posRole, enemyHeroes, enemyItems)
+        for i = 1, #mRecs do
+            consider(mRecs[i].item, mRecs[i].priority, mRecs[i].reason)
+        end
+    end
+
     table.sort(recs, function(a, b) return a.priority > b.priority end)
     return recs
 end
@@ -459,8 +468,10 @@ function AI.AdaptPurchaseList(bot, posRole, force)
     end
     st.lastEval = now
 
-    -- Cap adaptive counter additions per hero at 2 so core build stays intact
-    if st.count >= 2 then
+    -- Mastered heroes may tailor up to 3 game-condition items (core + counters); others cap at 2
+    local okHM, HM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_mastery")
+    local maxAdapt = (okHM and HM and HM.IsMasteredHero and HM.IsMasteredHero(bot:GetUnitName() or "")) and 3 or 2
+    if st.count >= maxAdapt then
         return nil
     end
 

@@ -2084,6 +2084,175 @@ assertTrue((not chaseTowerNo.shouldChase) and chaseTowerNo.reason == "enemy_unde
     "ShouldChaseKillOrReturnToFarm refuses bad early tower dive and returns to lane farming")
 end
 
+--------------------------------------------------------------------------------
+-- 27. Signature Hero Mastery (6 Heroes: Detailed Mechanics & Conditional Builds)
+--------------------------------------------------------------------------------
+(function()
+section("27. Signature Hero Mastery (6 Heroes: Detailed Mechanics & Conditional Builds)")
+local HM = require(GetScriptDirectory() .. "/ImmortalAI/hero_mastery")
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local H  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+HM.ResetForTest(); EI.ResetForTest(); MS.ResetForTest(); H.ResetCacheForTest()
+
+local function hasRec(recs, itemName)
+    for i = 1, #recs do
+        if recs[i].item == itemName then return true end
+    end
+    return false
+end
+
+-- 1. JUGGERNAUT: Spin-TP Escape (with no BKB-pierce cancel) + Refuses vs Axe/Beastmaster + Conditional Build
+Mock.world.gameTime = 950; Mock.world.dotaTime = 950
+local spinAb = Mock.NewAbility({ name = "juggernaut_blade_fury", level = 4, cooldownReady = true })
+local juggTP = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true })
+local jugg = Mock.NewUnit({
+    name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0, level = 12,
+    hp = 450, maxHp = 1200, loc = Vector(1000, 1000, 128),
+    abilities = { spinAb }, items = { [15] = juggTP },
+})
+local eLina = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 5, hp = 1100, maxHp = 1100, loc = Vector(1400, 1000, 128), canBeSeen = true })
+local eLion = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 6, hp = 900,  maxHp = 900,  loc = Vector(1350, 1100, 128), canBeSeen = true })
+Mock.world.currentBot = jugg
+Mock.world.heroes = { jugg, eLina, eLion }
+Mock.world.creeps = {}
+Mock.world.towers = {}
+
+local usedJ1, actJ1 = HM.ExecuteMasteryMechanics(jugg)
+assertTrue(usedJ1 and actJ1 == "jugg_spin_tp_initiate", "Juggernaut initiates Spin-TP when threatened with no BKB-pierce stun nearby")
+-- Next tick while spinning -> immediately channels TP to Fountain!
+table.insert(jugg._modifiers, { name = "modifier_juggernaut_blade_fury" })
+spinAb._cooldownReady = false
+local usedJ2, actJ2 = HM.ExecuteMasteryMechanics(jugg)
+assertTrue(usedJ2 and actJ2 == "jugg_spin_tp_channel", "Juggernaut immediately channels TP Scroll during Blade Fury for Spin-TP escape")
+
+-- Conditional Itemization: BFury vs Phantom Lancer, Mjollnir vs high-armor Terrorblade/DK, Nullifier vs Necro
+local jRecsPL = HM.EvaluateMasteryItems(jugg, 1, { npc_dota_hero_phantom_lancer = true, npc_dota_hero_necrolyte = true }, {})
+assertTrue(hasRec(jRecsPL, "item_bfury") and hasRec(jRecsPL, "item_nullifier"),
+    "Juggernaut chooses Battle Fury vs illusions (PL) and Nullifier vs Ghost/Necro")
+local jRecsArmor = HM.EvaluateMasteryItems(jugg, 1, { npc_dota_hero_dragon_knight = true, npc_dota_hero_axe = true }, {})
+assertTrue(hasRec(jRecsArmor, "item_mjollnir"),
+    "Juggernaut switches to Mjollnir vs high-armor tempo enemies (DK/Axe)")
+
+-- 2. EMBER SPIRIT: Mid-Sleight Searing Chains Combo + Eul's vs Silence
+local chainsAb  = Mock.NewAbility({ name = "ember_spirit_searing_chains", level = 4, cooldownReady = true })
+local sleightAb = Mock.NewAbility({ name = "ember_spirit_sleight_of_fist", level = 4, cooldownReady = true })
+local ember = Mock.NewUnit({
+    name = "npc_dota_hero_ember_spirit", team = TEAM_RADIANT, pid = 1, level = 12,
+    hp = 1100, maxHp = 1200, loc = Vector(1200, 1000, 128),
+    abilities = { chainsAb, sleightAb },
+    modifiers = { { name = "modifier_ember_spirit_sleight_of_fist_caster" } },
+})
+Mock.world.currentBot = ember
+Mock.world.heroes = { ember, eLina }
+local usedE1, actE1 = HM.ExecuteMasteryMechanics(ember)
+assertTrue(usedE1 and actE1 == "ember_sleight_chains_combo",
+    "Ember Spirit fires Searing Chains mid-Sleight-of-Fist for instant root combo")
+local eRecsSil = HM.EvaluateMasteryItems(ember, 2, { npc_dota_hero_silencer = true, npc_dota_hero_zuus = true, npc_dota_hero_lina = true }, {})
+assertTrue(hasRec(eRecsSil, "item_cyclone") and hasRec(eRecsSil, "item_mage_slayer"),
+    "Ember Spirit builds Eul's vs Silence and Mage Slayer vs heavy magic burst")
+
+-- 3. PUCK: Phase Shift -> Blink Escape + Blink -> Waning Rift -> Dream Coil
+local phaseAb = Mock.NewAbility({ name = "puck_phase_shift", level = 4, cooldownReady = true })
+local riftAb  = Mock.NewAbility({ name = "puck_waning_rift", level = 4, cooldownReady = true })
+local coilAb  = Mock.NewAbility({ name = "puck_dream_coil",  level = 2, cooldownReady = true })
+local pBlink  = Mock.NewAbility({ name = "item_blink", isItem = true, cooldownReady = true })
+local puck = Mock.NewUnit({
+    name = "npc_dota_hero_puck", team = TEAM_RADIANT, pid = 1, level = 12,
+    hp = 450, maxHp = 1100, loc = Vector(1200, 1000, 128),
+    abilities = { phaseAb, riftAb, coilAb }, items = { [0] = pBlink },
+    modifiers = { { name = "modifier_puck_phase_shift" } },
+})
+Mock.world.currentBot = puck
+Mock.world.heroes = { puck, eLina, eLion }
+local usedP1, actP1 = HM.ExecuteMasteryMechanics(puck)
+assertTrue(usedP1 and actP1 == "puck_phase_shift_blink_escape",
+    "Puck instantly Blinks out of Phase Shift for untouchable escape")
+
+-- Healthy Puck initiates Blink -> Waning Rift (silence first!) onto 2 clustered enemies
+puck._modifiers = {}
+puck._hp = 1050
+puck._loc = Vector(500, 1000, 128) -- 900u away from Lina+Lion cluster
+local pAlly = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, hp = 1500, maxHp = 1500, loc = Vector(700, 1000, 128) })
+Mock.world.heroes = { puck, pAlly, eLina, eLion }
+local usedP2, actP2 = HM.ExecuteMasteryMechanics(puck)
+assertTrue(usedP2 and actP2 == "puck_blink_initiate_combo",
+    "Puck Blinks into 2-enemy cluster to initiate Waning Rift -> Dream Coil")
+
+-- 4. MARS: Arena of Blood -> Instant Spear-into-Arena-Wall Pin + Conditional Pipe vs Crimson
+local spearAb  = Mock.NewAbility({ name = "mars_spear", level = 4, cooldownReady = true })
+local arenaAb  = Mock.NewAbility({ name = "mars_arena_of_blood", level = 2, cooldownReady = true })
+local mars = Mock.NewUnit({
+    name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, level = 12,
+    hp = 1600, maxHp = 1800, loc = Vector(1250, 1020, 128),
+    abilities = { spearAb, arenaAb },
+})
+Mock.world.currentBot = mars
+Mock.world.heroes = { mars, pAlly, eLina, eLion }
+local usedM1, actM1 = HM.ExecuteMasteryMechanics(mars)
+assertTrue(usedM1 and actM1 == "mars_arena_of_blood_initiate", "Mars drops Arena of Blood on 2-enemy cluster")
+arenaAb._cooldownReady = false
+local usedM2, actM2 = HM.ExecuteMasteryMechanics(mars)
+assertTrue(usedM2 and actM2 == "mars_arena_spear_wall_pin", "Mars immediately Spears trapped enemy outward into Arena wall")
+local mRecsMagic = HM.EvaluateMasteryItems(mars, 3, { npc_dota_hero_zuus = true, npc_dota_hero_lina = true }, {})
+local mRecsPhys  = HM.EvaluateMasteryItems(mars, 3, { npc_dota_hero_sniper = true, npc_dota_hero_drow_ranger = true }, {})
+assertTrue(hasRec(mRecsMagic, "item_pipe") and hasRec(mRecsPhys, "item_crimson_guard"),
+    "Mars adapts build: Pipe vs magic burst, Crimson Guard vs ranged physical carries")
+
+-- 5. AXE: Frame-Tight Culling Blade Execute (Pierces Shallow Grave!) + Blade Mail -> Call on BKB carry
+local callAb = Mock.NewAbility({ name = "axe_berserkers_call", level = 4, cooldownReady = true })
+local cullAb = Mock.NewAbility({ name = "axe_culling_blade",   level = 2, cooldownReady = true })
+local axeBM  = Mock.NewAbility({ name = "item_blade_mail", isItem = true, cooldownReady = true })
+local axe = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_RADIANT, pid = 2, level = 12,
+    hp = 1700, maxHp = 1900, loc = Vector(1200, 1000, 128),
+    abilities = { callAb, cullAb }, items = { [0] = axeBM },
+})
+local gravedEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_DIRE, pid = 5, level = 12,
+    hp = 310, maxHp = 1800, loc = Vector(1400, 1000, 128), canBeSeen = true,
+    modifiers = { { name = "modifier_dazzle_shallow_grave" } },
+})
+Mock.world.currentBot = axe
+Mock.world.heroes = { axe, gravedEnemy }
+local usedA1, actA1 = HM.ExecuteMasteryMechanics(axe)
+assertTrue(usedA1 and actA1 == "axe_culling_blade_execute",
+    "Axe executes 310 HP Shallow-Graved enemy instantly with lvl-2 Culling Blade (350 threshold)")
+cullAb._cooldownReady = false
+gravedEnemy._hp = 1400; gravedEnemy._modifiers = { { name = "modifier_black_king_bar_immune" } }
+local usedA2, actA2 = HM.ExecuteMasteryMechanics(axe)
+assertTrue(usedA2 and actA2 == "axe_blademail_berserkers_call",
+    "Axe pops Blade Mail + Berserker's Call onto BKB-active carry")
+
+-- 6. ORACLE: Clutch Lethal False Promise + 2x Purifying Flames Heal Stacking + Conditional Aeon vs PA
+local qPurge  = Mock.NewAbility({ name = "oracle_fortunes_end",     level = 4, cooldownReady = true })
+local wEdict  = Mock.NewAbility({ name = "oracle_fates_edict",      level = 4, cooldownReady = true })
+local eFlames = Mock.NewAbility({ name = "oracle_purifying_flames", level = 4, cooldownReady = true })
+local rProm   = Mock.NewAbility({ name = "oracle_false_promise",    level = 2, cooldownReady = true })
+local oracle = Mock.NewUnit({
+    name = "npc_dota_hero_oracle", team = TEAM_RADIANT, pid = 4, level = 12,
+    hp = 900, maxHp = 1000, loc = Vector(1000, 1000, 128),
+    abilities = { qPurge, wEdict, eFlames, rProm },
+})
+local dyingCarry = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 13,
+    hp = 320, maxHp = 1800, loc = Vector(1350, 1000, 128),
+})
+Mock.world.currentBot = oracle
+Mock.world.heroes = { oracle, dyingCarry, eLina }
+local usedO1, actO1 = HM.ExecuteMasteryMechanics(oracle)
+assertTrue(usedO1 and actO1 == "oracle_clutch_false_promise_save",
+    "Oracle casts clutch False Promise on dying 18% HP carry")
+rProm._cooldownReady = false
+table.insert(dyingCarry._modifiers, { name = "modifier_oracle_false_promise_timer" })
+local usedO2, actO2 = HM.ExecuteMasteryMechanics(oracle)
+assertTrue(usedO2 and actO2 == "oracle_false_promise_2x_flames_heal",
+    "Oracle immediately stacks 2x Purifying Flames heal onto False-Promised ally")
+local oRecsJump = HM.EvaluateMasteryItems(oracle, 5, { npc_dota_hero_phantom_assassin = true, npc_dota_hero_storm_spirit = true }, {})
+assertTrue(hasRec(oRecsJump, "item_aeon_disk") and hasRec(oRecsJump, "item_glimmer_cape"),
+    "Oracle builds Aeon Disk + Glimmer Cape vs jump assassins (PA/Storm) so he never dies before ult")
+end)()
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

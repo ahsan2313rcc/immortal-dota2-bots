@@ -793,12 +793,22 @@ function DE.ScoreCandidate(ctx)
         end
     end
 
+    -- Modest comfort bonus (+1.6) for Signature Mastered Heroes when in their natural role
+    local masteryBonus = 0
+    if posWeight >= 40 and (cand == "npc_dota_hero_juggernaut" or cand == "npc_dota_hero_ember_spirit"
+        or cand == "npc_dota_hero_puck" or cand == "npc_dota_hero_mars"
+        or cand == "npc_dota_hero_axe" or cand == "npc_dota_hero_oracle") then
+        masteryBonus = 1.6
+    end
+    breakdown.mastery = masteryBonus
+
     local total = breakdown.counter
         + breakdown.synergy
         + breakdown.lane
         + breakdown.comp
         + breakdown.roleFit
         + breakdown.weak
+        + masteryBonus
 
     return total, breakdown
 end
