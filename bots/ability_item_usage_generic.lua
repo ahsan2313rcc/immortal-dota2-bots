@@ -4885,13 +4885,37 @@ function X.GetLaningTPLocation( bot, nMinTPDistance, botLocation )
 
 	local botAmount = GetAmountAlongLane(laneToTP, botLocation)
 	local laneFront = GetLaneFrontAmount(team, laneToTP, false)
-	if botAmount.distance > nMinTPDistance
-	or botAmount.amount < laneFront / 5
-	then
-		tp = true
+	local laneFrontLoc = GetLaneFrontLocation(team, laneToTP, 100)
+	local hasBoT = J.IsItemAvailable("item_travel_boots") or J.IsItemAvailable("item_travel_boots_2")
+
+	if botAmount.distance > nMinTPDistance or botAmount.amount < laneFront / 5 then
+		if hasBoT then
+			tp = true
+		elseif laneFrontLoc ~= nil then
+			-- Immortal TP Discipline: NEVER waste 100g + 80s TP CD just to walk back to an empty lane!
+			-- Only TP back to lane if:
+			--   (a) >=3 enemy creeps are actively crashing under our tower (saves >150g + XP), OR
+			--   (b) an enemy hero is actively pressuring/diving our lane tower!
+			local nearTowerLoc = J.GetNearbyLocationToTp(laneFrontLoc)
+			if nearTowerLoc ~= nil and J.GetLocationToLocationDistance(nearTowerLoc, laneFrontLoc) <= 1350 then
+				local eCreeps = GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}
+				local crashingCreeps = 0
+				for i = 1, #eCreeps do
+					local c = eCreeps[i]
+					if c ~= nil and c:IsAlive() and GetUnitToLocationDistance(c, nearTowerLoc) <= 1100 then
+						crashingCreeps = crashingCreeps + 1
+					end
+				end
+				local alliesAtTower = J.GetAlliesNearLoc(nearTowerLoc, 1100)
+				local enemiesAtTower = J.GetEnemiesNearLoc(nearTowerLoc, 1100)
+				if (#enemiesAtTower >= 1) or (crashingCreeps >= 3 and #alliesAtTower == 0) then
+					tp = true
+				end
+			end
+		end
 	end
 
-	return GetLaneFrontLocation(team, laneToTP, 100), tp
+	return laneFrontLoc, tp
 end
 
 function X.GetDefendTPLocation( nLane )
@@ -5117,28 +5141,18 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		end
 	end
 
-	-- Go complete items
-	if X.IsInvFull(bot) and X.GetNumStashItem(bot) >= 1
+	local bHasTravelBoots = (J.IsItemAvailable("item_travel_boots") or J.IsItemAvailable("item_travel_boots_2")) and true or false
+
+	-- Go complete items (ONLY with free Boots of Travel — personal courier delivers stash items!)
+	if bHasTravelBoots
+	and X.IsInvFull(bot) and X.GetNumStashItem(bot) >= 1
 	and (X.IsThereRecipeInStash(bot) or (bot:GetStashValue() >= 1000 and bot:GetGold() > 1100))
-	and (bot:GetActiveMode() ~= BOT_MODE_PUSH_TOWER_TOP or bot:GetActiveMode() ~= BOT_MODE_PUSH_TOWER_MID or bot:GetActiveMode() ~= BOT_MODE_PUSH_TOWER_BOT or bot:GetActiveMode() ~= BOT_MODE_ATTACK)
+	and (bot:GetActiveMode() ~= BOT_MODE_PUSH_TOWER_TOP and bot:GetActiveMode() ~= BOT_MODE_PUSH_TOWER_MID and bot:GetActiveMode() ~= BOT_MODE_PUSH_TOWER_BOT and bot:GetActiveMode() ~= BOT_MODE_ATTACK)
 	and not J.IsInTeamFight(bot, 1000)
 	and nEnemyCount == 0
 	then
 		hEffectTarget = J.GetTeamFountain()
 		sCastMotive = '撤退:1'
-
-		if botName == 'npc_dota_hero_furion'
-		then
-			local Teleportation = bot:GetAbilityByName('furion_teleportation')
-			if Teleportation:IsTrained()
-			and Teleportation:IsFullyCastable()
-			then
-				bot.useProphetTP = true
-				bot.ProphetTPLocation = hEffectTarget
-				return BOT_ACTION_DESIRE_NONE
-			end
-		end
-
 		return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive
 	end
 
@@ -5173,15 +5187,16 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		end
 	end
 
-	--Tormentor
+	--Tormentor (only TP if BoT OR >=2 teammates are already rallying at Tormentor!)
 	if bot:GetActiveMode() == BOT_MODE_SIDE_SHOP
 	and nEnemyCount == 0
 	and (not J.IsInTeamFight(bot, 1200)
-		or not J.IsGoingOnSomeone(bot)
-		or not J.IsDefending(bot))
+		and not J.IsGoingOnSomeone(bot)
+		and not J.IsDefending(bot))
 	then
 		local torLoc = J.GetTormentorLocation(team)
-		if GetUnitToLocationDistance(bot, torLoc) > 8000 then
+		local alliesAtTor = J.GetAlliesNearLoc(torLoc, 2400)
+		if GetUnitToLocationDistance(bot, torLoc) > 8000 and (bHasTravelBoots or #alliesAtTor >= 2) then
 			hEffectTarget = J.GetNearbyLocationToTp(torLoc)
 			sCastMotive = 'tormentor'
 			if J.GetLocationToLocationDistance(bot:GetLocation(), hEffectTarget) > 4400
@@ -5202,7 +5217,7 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		end
 	end
 
-	--守塔
+	--守塔 (ONLY TP to defend when enemy HEROES are threatening the tower, urgent base siege >=0.85, or BoT!)
 	if J.IsDefending( bot )
 		and nModeDesire > BOT_MODE_DESIRE_MODERATE
 		and nEnemyCount == 0
@@ -5222,29 +5237,32 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		if tpLoc ~= nil
 			and GetUnitToLocationDistance( bot, tpLoc ) > nMinTPDistance - 500
 		then
-			hEffectTarget = tpLoc
-			sCastMotive = '前往守塔:'..sLane
+			local enemiesAtDefend = J.GetEnemiesNearLoc( tpLoc, 1800 )
+			if bHasTravelBoots or #enemiesAtDefend >= 1 or nModeDesire >= 0.85 then
+				hEffectTarget = tpLoc
+				sCastMotive = '前往守塔:'..sLane
 
-			if botName == 'npc_dota_hero_furion'
-			then
-				local Teleportation = bot:GetAbilityByName('furion_teleportation')
-				if Teleportation:IsTrained()
-				and Teleportation:IsFullyCastable()
+				if botName == 'npc_dota_hero_furion'
 				then
-					bot.useProphetTP = true
-					bot.ProphetTPLocation = hEffectTarget
-					return BOT_ACTION_DESIRE_NONE
+					local Teleportation = bot:GetAbilityByName('furion_teleportation')
+					if Teleportation:IsTrained()
+					and Teleportation:IsFullyCastable()
+					then
+						bot.useProphetTP = true
+						bot.ProphetTPLocation = hEffectTarget
+						return BOT_ACTION_DESIRE_NONE
+					end
 				end
-			end
 
-			return BOT_ACTION_DESIRE_ABSOLUTE, hEffectTarget, sCastType, sCastMotive
+				return BOT_ACTION_DESIRE_ABSOLUTE, hEffectTarget, sCastType, sCastMotive
+			end
 		end
 	end
 
 
-	--推塔
+	--推塔 (ONLY TP to push with BoT OR high-impact team push >=0.82 with >=2 allies already pushing!)
 	if J.IsPushing( bot )
-		and nModeDesire >= BOT_MODE_DESIRE_MODERATE
+		and (bHasTravelBoots or nModeDesire >= 0.82)
 		and nEnemyCount == 0
 	then
 		local nPushLane, sLane = LANE_MID, 'tower_mid'
@@ -5262,22 +5280,25 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		if tpLoc ~= nil
 			and GetUnitToLocationDistance( bot, tpLoc ) > nMinTPDistance - 600
 		then
-			hEffectTarget = tpLoc
-			sCastMotive = '前往推塔:'..sLane
+			local alliesPushing = J.GetAlliesNearLoc( tpLoc, 2200 )
+			if bHasTravelBoots or #alliesPushing >= 2 then
+				hEffectTarget = tpLoc
+				sCastMotive = '前往推塔:'..sLane
 
-			if botName == 'npc_dota_hero_furion'
-			then
-				local Teleportation = bot:GetAbilityByName('furion_teleportation')
-				if Teleportation:IsTrained()
-				and Teleportation:IsFullyCastable()
+				if botName == 'npc_dota_hero_furion'
 				then
-					bot.useProphetTP = true
-					bot.ProphetTPLocation = hEffectTarget
-					return BOT_ACTION_DESIRE_NONE
+					local Teleportation = bot:GetAbilityByName('furion_teleportation')
+					if Teleportation:IsTrained()
+					and Teleportation:IsFullyCastable()
+					then
+						bot.useProphetTP = true
+						bot.ProphetTPLocation = hEffectTarget
+						return BOT_ACTION_DESIRE_NONE
+					end
 				end
-			end
 
-			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive
+				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive
+			end
 		end
 	end
 
@@ -5402,8 +5423,8 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		end
 
 
-		--第三种情况:只有一个敌人直接T回家
-		if ( botHP < 0.34 or botHP + botMP < 0.43 )
+		--第三种情况:只有一个敌人且残血直接T回家
+		if botHP < 0.22
 			and #nAttackAllyList == 0
 			and bot:GetLevel() >= 9
 			and X.CanJuke()
@@ -5443,8 +5464,9 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 	end
 
 
-	--TP出去发育
-	if nMode == BOT_MODE_FARM
+	--TP出去发育 (Immortal TP Discipline: ONLY with free Boots of Travel! Without BoT, walk out farming jungle camps & save 100g + TP CD!)
+	if bHasTravelBoots
+		and nMode == BOT_MODE_FARM
 		and bot:DistanceFromFountain() < 800
 		and not X.IsBaseTowerDestroyed()
 		and botHP > 0.9
@@ -5468,27 +5490,15 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		then
 			hEffectTarget = tpLoc
 			sCastMotive = '出去发育'
-
-			if botName == 'npc_dota_hero_furion'
-			then
-				local Teleportation = bot:GetAbilityByName('furion_teleportation')
-				if Teleportation:IsTrained()
-				and Teleportation:IsFullyCastable()
-				then
-					bot.useProphetTP = true
-					bot.ProphetTPLocation = hEffectTarget
-					return BOT_ACTION_DESIRE_NONE
-				end
-			end
-
 			return BOT_ACTION_DESIRE_ABSOLUTE, hEffectTarget, sCastType, sCastMotive
 		end
 
 	end
 
 
-	--TP发育带线
-	if bot:GetLevel() >= 10
+	--TP发育带线 (ONLY with free Boots of Travel — never waste a 100g TP scroll just to switch farming lanes!)
+	if bHasTravelBoots
+		and bot:GetLevel() >= 10
 		and nMode ~= BOT_MODE_ROSHAN
 		and not X.IsBaseTowerDestroyed()
 		and J.GetAllyCount( bot, 1600 ) <= 2
@@ -5501,77 +5511,27 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 		local nNearEnemyList = J.GetNearbyHeroes(bot, 1400, true, BOT_MODE_NONE )
 		local nCreeps= bot:GetNearbyCreeps( 1600, true )
 		local mostFarmDesireLane, mostFarmDesire = J.GetMostFarmLaneDesire(bot)
-		
-		local isTravelBootsAvailable = false
-		if J.IsItemAvailable( "item_travel_boots" )
-			or J.IsItemAvailable( "item_travel_boots_2" )
-		then
-			isTravelBootsAvailable = true
-		end
 
-		if mostFarmDesire > ( isTravelBootsAvailable and 0.7 or 0.8 )
+		if mostFarmDesire > 0.7
 			and #nNearEnemyList == 0
 			and #nCreeps == 0
 			and #nAttackAllyList == 0
 		then
-
-			if isTravelBootsAvailable
-			then
-				tpLoc = GetLaneFrontLocation( team, mostFarmDesireLane, - 600 )
-				local nNearAllyList = J.GetAlliesNearLoc( tpLoc, 1600 )
-				if GetUnitToLocationDistance( bot, tpLoc ) > nMinTPDistance - 1500
-					and #nNearAllyList == 0
-				then
-					J.Role['lastFarmTpTime'] = DotaTime()
-					sCastMotive = '飞鞋带线'
-
-					if botName == 'npc_dota_hero_furion'
-					then
-						local Teleportation = bot:GetAbilityByName('furion_teleportation')
-						if Teleportation:IsTrained()
-						and Teleportation:IsFullyCastable()
-						then
-							bot.useProphetTP = true
-							bot.ProphetTPLocation = tpLoc
-							return BOT_ACTION_DESIRE_NONE
-						end
-					end
-
-					return BOT_ACTION_DESIRE_HIGH, tpLoc, sCastType, sCastMotive
-				end
-			end
-
-			tpLoc = GetLaneFrontLocation( team, mostFarmDesireLane, 0 )
-			local bestTpLoc = J.GetNearbyLocationToTp( tpLoc )
+			tpLoc = GetLaneFrontLocation( team, mostFarmDesireLane, - 600 )
 			local nNearAllyList = J.GetAlliesNearLoc( tpLoc, 1600 )
-			if bestTpLoc ~= nil
-				and J.IsLocHaveTower( 1850, false, tpLoc )
-				and GetUnitToLocationDistance( bot, bestTpLoc ) > nMinTPDistance - 800
+			if GetUnitToLocationDistance( bot, tpLoc ) > nMinTPDistance - 1500
 				and #nNearAllyList == 0
 			then
 				J.Role['lastFarmTpTime'] = DotaTime()
-				sCastMotive = '线上打钱'
-
-				if botName == 'npc_dota_hero_furion'
-				then
-					local Teleportation = bot:GetAbilityByName('furion_teleportation')
-					if Teleportation:IsTrained()
-					and Teleportation:IsFullyCastable()
-					then
-						bot.useProphetTP = true
-						bot.ProphetTPLocation = bestTpLoc
-						return BOT_ACTION_DESIRE_NONE
-					end
-				end
-
-				return BOT_ACTION_DESIRE_HIGH, bestTpLoc, sCastType, sCastMotive
+				sCastMotive = '飞鞋带线'
+				return BOT_ACTION_DESIRE_HIGH, tpLoc, sCastType, sCastMotive
 			end
 		end
 	end
 
 
-	--支援团战和守家
-	if bot:GetLevel() > 10
+	--支援团战和守家 (Enabled from level 6+ so bots save TP specifically to turn & win teamfights!)
+	if bot:GetLevel() >= 6
 		and nMode ~= BOT_MODE_SECRET_SHOP
 		and nMode ~= BOT_MODE_ROSHAN
 		and nMode ~= BOT_MODE_ATTACK
