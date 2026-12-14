@@ -313,4 +313,72 @@ function CC.GetActiveTeamInitiation(team, myLoc, maxDist)
     return best
 end
 
+--------------------------------------------------------------------------------
+-- 6. Cross-Hero Soulbind & Duel Signal Broadcasts
+--------------------------------------------------------------------------------
+function CC.RegisterSoulbind(bot, target, duration)
+    if not U.IsValidUnit(bot) or not U.IsValidEnemy(target) then return end
+    local ledger = getLedger(bot:GetTeam())
+    ledger.soulbind = {
+        target    = target,
+        expiresAt = GameTime() + (duration or 6.0),
+        casterPid = bot:GetPlayerID(),
+    }
+end
+
+function CC.GetActiveSoulbind(team, bot, maxRange)
+    local now = GameTime()
+    local ledger = getLedger(team)
+    local sb = ledger.soulbind
+    if sb and sb.expiresAt > now and U.IsValidEnemy(sb.target) then
+        if not bot or U.Dist2D(bot:GetLocation(), sb.target:GetLocation()) <= (maxRange or 1200) then
+            return sb.target
+        end
+    end
+    -- Also detect live modifier_grimstroke_soul_chain on any visible nearby enemy!
+    if bot then
+        local enemies = bot:GetNearbyHeroes(math.min(maxRange or 1200, 1600), true, BOT_MODE_NONE) or {}
+        for i = 1, #enemies do
+            local e = enemies[i]
+            if U.IsValidEnemy(e) and e:HasModifier("modifier_grimstroke_soul_chain") then
+                return e
+            end
+        end
+    end
+    return nil
+end
+
+function CC.RegisterDuel(bot, target, duration)
+    if not U.IsValidUnit(bot) or not U.IsValidEnemy(target) then return end
+    local ledger = getLedger(bot:GetTeam())
+    ledger.duel = {
+        caster    = bot,
+        target    = target,
+        expiresAt = GameTime() + (duration or 5.0),
+    }
+    CC.MarkAllyLockdown(bot, target, duration or 5.0)
+end
+
+function CC.GetActiveDuel(team, bot, maxRange)
+    local now = GameTime()
+    local ledger = getLedger(team)
+    local d = ledger.duel
+    if d and d.expiresAt > now and U.IsValidEnemy(d.target) then
+        if not bot or U.Dist2D(bot:GetLocation(), d.target:GetLocation()) <= (maxRange or 1600) then
+            return d.target, d.caster
+        end
+    end
+    -- Also detect live modifier_legion_commander_duel on visible nearby enemies
+    if bot then
+        local enemies = bot:GetNearbyHeroes(math.min(maxRange or 1500, 1600), true, BOT_MODE_NONE) or {}
+        for i = 1, #enemies do
+            local e = enemies[i]
+            if U.IsValidEnemy(e) and e:HasModifier("modifier_legion_commander_duel") then
+                return e, nil
+            end
+        end
+    end
+    return nil, nil
+end
+
 return CC

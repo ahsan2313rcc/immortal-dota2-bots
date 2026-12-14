@@ -1,5 +1,8 @@
 local J = require( GetScriptDirectory()..'/FunLib/jmz_func')
 local Customize = require( GetScriptDirectory()..'/Customize/general' )
+local okPlaymaking, Playmaking = pcall(require, GetScriptDirectory()..'/ImmortalAI/playmaking')
+if not okPlaymaking then Playmaking = nil end
+local bUseImmortalPlay = false
 
 local bot = GetBot()
 local botName = bot:GetUnitName()
@@ -71,6 +74,16 @@ function GetDesireHelper()
 	allyTowers = bot:GetNearbyTowers(1600, false)
 	enemyTowers = bot:GetNearbyTowers(1600, true)
 
+	-- Urgent Frame-Tight Skillshot Sidestep & AoE Danger-Zone Avoidance
+	if Playmaking and Playmaking.FindSkillshotDodge then
+		local okD, dodge = pcall(Playmaking.FindSkillshotDodge, bot)
+		if okD and dodge then
+			pcall(Playmaking.Evaluate, bot, J.GetPosition(bot))
+			bUseImmortalPlay = true
+			return dodge.desire
+		end
+	end
+
 	-- if ConsiderWaitInBaseToHeal()
 	-- and GetUnitToLocationDistance(bot, J.GetTeamFountain()) > 5500
 	-- then
@@ -135,11 +148,26 @@ function GetDesireHelper()
 	-- 	bot:SetTarget( nAttackTarget )
 	-- end
 
+	if Playmaking and Playmaking.Evaluate then
+		local okP, pmDesire = pcall(Playmaking.Evaluate, bot, J.GetPosition(bot))
+		if okP and type(pmDesire) == "number" and pmDesire > 0 then
+			bUseImmortalPlay = true
+			return Clamp(pmDesire, 0, 0.96)
+		end
+	end
+	bUseImmortalPlay = false
+
 	return BOT_MODE_DESIRE_NONE
 end
 
 function Think()
     if J.CanNotUseAction(bot) then return end
+
+	if bUseImmortalPlay and Playmaking and Playmaking.Execute then
+		local okE, didPlay = pcall(Playmaking.Execute, bot)
+		if okE and didPlay then return end
+	end
+
 	if J.Utils.IsBotThinkingMeaningfulAction(bot, Customize.ThinkLess, "roam") then return end
 
 	nInRangeEnemy = bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE)

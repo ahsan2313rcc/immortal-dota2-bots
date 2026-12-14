@@ -19,10 +19,20 @@
    - **Lane Strength & Partner Chemistry**: Enforces Melee+Ranged sidelane balance, pairs greedy carries with strong babysitters (avoiding double-melee/double-greedy lanes), scores aggressive kill-lanes, adds sustain vs enemy poke, and protects Mid 1v1 matchups against lane dominators.
    - **Macro Completeness & Immortal Pick Order**: Balances ≥ 3 stuns, frontline initiation, tower push, damage types, and picks **Pos 5 → Pos 4 → Pos 3 → Pos 1 → Pos 2** so Carry & Mid always counter-pick last.
 
-4. **28+ Curated Multi-Step Hero Ability+Item Combos (`bots/ImmortalAI/hero_combos.lua`)**
-   - Hooked cleanly via `pcall` at the top of `AbilityUsageThink()` in `bots/ability_item_usage_generic.lua` — if a high-priority multi-step combo fires, it executes frame-tight `ActionQueue` combos; otherwise OpenHyperAI's complete 128-hero `BotLib` runs seamlessly.
+4. **Prior-Knowledge Warding & Dewarding Engine (`bots/ImmortalAI/ward_intel.lua`)**
+   - **Enemy Inventory Ward-Drop Spy (FoW-Legal)**: Tracks visible enemy ward charges and deduces when/where an enemy support drops an Observer or Sentry so our supports immediately sweep & deward it.
+   - **Compromised-Cliff Memory**: Detects when an allied Observer dies early (< 300s), marks that cliff compromised for 3 min (stops blindly re-feeding Observers), and dispatches a Sentry sweep.
+   - **Habitual Enemy Cliff Sweeps & Immediate Ward Kills**: Remembers where enemy wards were previously spotted/killed, prioritizes active Day/Night Roshan river pit vision, and attacks visible enemy Observers/Sentries on sight.
 
-5. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
+5. **Immortal Movement, Dodging & Playmaking (`bots/ImmortalAI/playmaking.lua`)**
+   - Frame-tight perpendicular sidestepping of incoming linear skillshots (Hook, Arrow, Spear, Meteor, etc.) and AoE danger-zone escape.
+   - Tower-dive counter-gank TP reactions, Smoke of Deceit group rallies, fog-flanking intercept paths behind isolated enemies, and ranged combat kiting vs melee divers.
+
+6. **45+ Synergistic Hero Combos & Reactive Counter-Combos (`bots/ImmortalAI/synergy_and_counters.lua`, `bots/ImmortalAI/hero_combos.lua`)**
+   - **Cross-Hero Synergies**: Grimstroke Soulbind → 2-for-1 Lion/Lina/Doom/Bane/Lich/Necro ultimates; Legion Commander Duel → Skywrath/Invoker/AA/Snapfire/Zeus burst; cross-hero banish/sleep wake-ups (Kunkka Torrent+Ship, Mirana Arrow, Pudge Hook, Lina, Leshrac, Jakiro, Bex); Chrono/RP/Black Hole AoE sync.
+   - **Reactive Counter-Combos**: BKB-piercing channel interrupts (Silencer, Beastmaster, Bane, Venge, Wyvern, Warlock, Axe, Pudge, Abyssal), Axe Culling Blade anti-save execute through Shallow Grave/False Promise, proactive saves (Dazzle, Oracle, Abaddon, SD Disruption, Omni, Venge Swap, WW Cold Embrace), AA anti-heal Ice Blast, Viper break, SD Purge/Nullifier buff-strip, Lotus Orb, Force Staff trap rescues, and self-dodges.
+
+7. **Strictly Fair Play + Clear `.Immortal` Bot Branding**
    - All bots appear with **`.Immortal`** names (e.g., `Yatoro.Immortal`, `Collapse.Immortal`) so you immediately know ImmortalAI is active in your lobby.
 
 ---

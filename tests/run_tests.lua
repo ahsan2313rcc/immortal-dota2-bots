@@ -343,6 +343,210 @@ local locked = DE.SelectBestWithFuzz({
 }, function() return 100 end)
 assertEq(locked, "npc_dota_hero_ancient_apparition", "SelectBestWithFuzz locks #1 immediately when ahead by >= 3.0 points")
 
+--------------------------------------------------------------------------------
+-- 5. Prior-Knowledge Warding & Dewarding Intelligence (ward_intel.lua)
+--------------------------------------------------------------------------------
+section("5. Prior-Knowledge Warding & Dewarding Intelligence")
+
+local WI = require(GetScriptDirectory() .. "/ImmortalAI/ward_intel")
+WI.ResetForTest()
+
+-- 5A: Enemy Inventory Ward-Drop Spy (visible enemy CM drops 1 Obs near River Cliff!)
+local suppBot = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 4, loc = Vector(1000, -1000, 128) })
+local enemyCM = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_DIRE, pid = 9,
+    loc = Vector(1600, -1550, 256),
+    items = { [0] = Mock.NewAbility({ name = "item_ward_observer", isItem = true, charges = 2 }) },
+})
+Mock.world.heroes = { suppBot, enemyCM }
+Mock.world.dotaTime = 400
+WI.Update(TEAM_RADIANT) -- Sees CM carrying 2 Obs
+
+-- 2 seconds later CM has 1 Obs remaining -> WardIntel deduces enemy Observer drop!
+enemyCM._items[0]._charges = 1
+Mock.world.dotaTime = 402
+WI.Update(TEAM_RADIANT)
+local dewardSpot = WI.GetPriorKnowledgeDewardSpot(suppBot, 3200)
+assertTrue(dewardSpot ~= nil and dewardSpot.reason == "enemy_obs_drop",
+    "WardIntel deduces enemy Observer drop from visible inventory charge drop")
+
+-- 5B: Compromised-Cliff Memory (allied Obs dies early -> avoid re-feeding Obs & flag deward!)
+WI.ResetForTest()
+local cliffLoc = Vector(-1560, 1560, 256)
+local altLoc   = Vector( 1620, -1580, 256)
+local allyObs  = Mock.NewUnit({ name = "npc_dota_observer_wards", team = TEAM_RADIANT, isHero = false, loc = cliffLoc })
+Mock.world.wards = { allyObs }
+Mock.world.dotaTime = 600
+WI.Update(TEAM_RADIANT)
+Mock.world.dotaTime = 640
+WI.Update(TEAM_RADIANT)
+-- Allied ward killed early at t=642 (only lived 40s out of 360s!)
+Mock.world.wards = {}
+Mock.world.dotaTime = 642
+WI.Update(TEAM_RADIANT)
+assertTrue(WI.IsSpotCompromised(TEAM_RADIANT, cliffLoc), "WardIntel marks early-killed allied Observer cliff as COMPROMISED")
+local chosenObs = WI.ChooseBestObserverSpot(suppBot, { { location = cliffLoc }, { location = altLoc } })
+assertTrue(chosenObs ~= nil and chosenObs.location == altLoc,
+    "WardIntel avoids compromised cliff and selects safe uncompromised Observer cliff")
+
+-- Once swept with Sentry, compromised flag clears!
+WI.MarkSwept(TEAM_RADIANT, cliffLoc)
+assertTrue(not WI.IsSpotCompromised(TEAM_RADIANT, cliffLoc), "WardIntel clears compromised flag once cliff is swept")
+
+--------------------------------------------------------------------------------
+-- 6. Movement, Skillshot Dodging, Counter-Gank TP & Combat Kiting (playmaking.lua)
+--------------------------------------------------------------------------------
+section("6. Movement, Skillshot Dodging, Kiting & Playmaking")
+
+local PM = require(GetScriptDirectory() .. "/ImmortalAI/playmaking")
+
+-- 6A: Linear Skillshot Sidestep (Pudge Meat Hook flying directly at bot!)
+local targetBot = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, loc = Vector(500, 0, 128) })
+Mock.world.heroes = { targetBot }
+Mock.world.linearProjectiles = {
+    { location = Vector(0, 0, 128), velocity = Vector(1450, 0, 0), radius = 100, playerid = 8 },
+}
+local dodgeDesire, dodgePlay = PM.Evaluate(targetBot, 2)
+assertTrue(dodgeDesire >= 0.90 and dodgePlay ~= nil and dodgePlay.kind == "dodge_skillshot",
+    "Playmaking detects incoming linear skillshot and issues high-priority sidestep")
+assertTrue(PM.Execute(targetBot) and targetBot._actions[1].kind == "move" and math.abs(targetBot._actions[1].a.y) > 200,
+    "Playmaking sidesteps perpendicular to linear skillshot trajectory")
+Mock.world.linearProjectiles = {}
+
+-- 6B: Ranged Combat Kiting (melee Ursa right on top of low-HP Sniper -> kites away!)
+local sniper = Mock.NewUnit({
+    name = "npc_dota_hero_sniper", team = TEAM_RADIANT, pid = 1,
+    loc = Vector(0, 0, 128), hp = 500, maxHp = 1000, attackRange = 800,
+})
+local ursa = Mock.NewUnit({
+    name = "npc_dota_hero_ursa", team = TEAM_DIRE, pid = 5,
+    loc = Vector(200, 0, 128), attackRange = 150,
+})
+Mock.world.heroes = { sniper, ursa }
+local kiteDesire, kitePlay = PM.Evaluate(sniper, 2)
+assertTrue(kiteDesire >= 0.70 and kitePlay ~= nil and kitePlay.kind == "kite_back",
+    "Playmaking kites ranged Sniper back when melee Ursa closes into melee range")
+
+-- 6C: Smoke of Deceit Playmaking when 2+ allies grouped out of enemy vision
+local smoker = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 4,
+    loc = Vector(-3000, -3000, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_smoke_of_deceit", isItem = true }) },
+})
+local allyA = Mock.NewUnit({ name = "npc_dota_hero_axe",  team = TEAM_RADIANT, pid = 2, loc = Vector(-2800, -3000, 128) })
+local allyB = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, loc = Vector(-2900, -2800, 128) })
+local farEnemy = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, loc = Vector(2000, 2000, 128) })
+Mock.world.heroes = { smoker, allyA, allyB, farEnemy }
+Mock.world.dotaTime = 600
+local smokeDesire, smokePlay = PM.Evaluate(smoker, 4)
+assertTrue(smokeDesire >= 0.75 and smokePlay ~= nil and smokePlay.kind == "use_smoke",
+    "Playmaking pops Smoke of Deceit when allies are grouped out of enemy vision")
+
+--------------------------------------------------------------------------------
+-- 7. Cross-Hero Synergistic Combos & Reactive Counter-Combos
+--------------------------------------------------------------------------------
+section("7. Cross-Hero Synergistic Combos & Reactive Counter-Combos")
+
+-- 7A: BKB-Piercing Channel Interrupt (Beastmaster Primal Roar vs BKB-channeling Enigma Black Hole!)
+CC.ResetForTest()
+Mock.world.gameTime = 1100
+local bm = Mock.NewUnit({
+    name = "npc_dota_hero_beastmaster", team = TEAM_RADIANT, pid = 2,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_ATTACK,
+    abilities = { Mock.NewAbility({ name = "beastmaster_primal_roar", castRange = 600 }) },
+})
+local bkbEnigma = Mock.NewUnit({
+    name = "npc_dota_hero_enigma", team = TEAM_DIRE, pid = 7,
+    loc = Vector(400, 0, 128), magicImmune = true, channeling = true,
+    activeAbility = Mock.NewAbility({ name = "enigma_black_hole" }),
+})
+Mock.world.heroes = { bm, bkbEnigma }
+Mock.world.currentBot = bm
+assertTrue(HC.Think(bm), "Beastmaster interrupts BKB-channeling Enigma Black Hole")
+assertEq(bm._actions[1].a, "beastmaster_primal_roar", "Beastmaster uses BKB-piercing Primal Roar")
+
+-- 7B: Axe Anti-Save Culling Blade executes THROUGH Dazzle Shallow Grave!
+local axeExec = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_RADIANT, pid = 2,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_ATTACK,
+    abilities = { Mock.NewAbility({ name = "axe_culling_blade", level = 3, castRange = 175 }) },
+})
+local gravedEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5,
+    loc = Vector(150, 0, 128), hp = 120, maxHp = 1500,
+    modifiers = {{ name = "modifier_dazzle_shallow_grave", rem = 3.0 }},
+})
+Mock.world.heroes = { axeExec, gravedEnemy }
+Mock.world.currentBot = axeExec
+assertTrue(HC.Think(axeExec), "Axe executes through Dazzle Shallow Grave")
+assertEq(axeExec._actions[1].a, "axe_culling_blade", "Axe casts Culling Blade through Shallow Grave")
+
+-- 7C: Grimstroke Soulbind -> Lion Instant 2-for-1 Finger of Death Synergy!
+CC.ResetForTest()
+Mock.world.gameTime = 1200
+local grim = Mock.NewUnit({
+    name = "npc_dota_hero_grimstroke", team = TEAM_RADIANT, pid = 4,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_ATTACK,
+    abilities = { Mock.NewAbility({ name = "grimstroke_soul_chain", castRange = 700 }) },
+})
+local sbLion = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 3,
+    loc = Vector(100, 0, 128), mode = BOT_MODE_ATTACK,
+    abilities = { Mock.NewAbility({ name = "lion_finger_of_death", castRange = 900 }) },
+})
+local fo1 = Mock.NewUnit({ name = "npc_dota_hero_lina",   team = TEAM_DIRE, pid = 5, loc = Vector(450, 0, 128) })
+local fo2 = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 6, loc = Vector(550, 100, 128) })
+Mock.world.heroes = { grim, sbLion, fo1, fo2 }
+Mock.world.currentBot = grim
+assertTrue(HC.Think(grim), "Grimstroke casts Soulbind on 2 clustered enemies")
+assertEq(grim._actions[1].a, "grimstroke_soul_chain", "Grimstroke casts Soulbind")
+
+Mock.world.currentBot = sbLion
+assertTrue(HC.Think(sbLion), "Lion immediately follows ally Grimstroke Soulbind for 2-for-1 ultimate")
+assertEq(sbLion._actions[1].a, "lion_finger_of_death", "Lion fires Finger of Death into Soulbind")
+
+-- 7D: Legion Commander Duel -> Skywrath Ancient Seal + Mystic Flare Synergy!
+CC.ResetForTest()
+Mock.world.gameTime = 1300
+local lc = Mock.NewUnit({
+    name = "npc_dota_hero_legion_commander", team = TEAM_RADIANT, pid = 2,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_ATTACK,
+    abilities = { Mock.NewAbility({ name = "legion_commander_duel", castRange = 200 }) },
+})
+local skyDuel = Mock.NewUnit({
+    name = "npc_dota_hero_skywrath_mage", team = TEAM_RADIANT, pid = 4,
+    loc = Vector(200, 0, 128), mode = BOT_MODE_ATTACK,
+    abilities = {
+        Mock.NewAbility({ name = "skywrath_mage_ancient_seal", castRange = 700 }),
+        Mock.NewAbility({ name = "skywrath_mage_mystic_flare", castRange = 1200 }),
+    },
+})
+local duelVictim = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, loc = Vector(160, 0, 128) })
+Mock.world.heroes = { lc, skyDuel, duelVictim }
+Mock.world.currentBot = lc
+assertTrue(HC.Think(lc), "Legion Commander initiates Duel and broadcasts to team")
+Mock.world.currentBot = skyDuel
+assertTrue(HC.Think(skyDuel), "Skywrath immediately layers Ancient Seal -> Mystic Flare onto LC Duel target")
+assertEq(skyDuel._actions[1].a, "skywrath_mage_ancient_seal", "Skywrath amplifies with Ancient Seal")
+assertEq(skyDuel._actions[2].a, "skywrath_mage_mystic_flare", "Skywrath queues Mystic Flare onto Duel")
+
+-- 7E: Proactive Save Counter-Combo (Dazzle Shallow Grave on ally caught in Necro Reaper's Scythe!)
+CC.ResetForTest()
+local dazzle = Mock.NewUnit({
+    name = "npc_dota_hero_dazzle", team = TEAM_RADIANT, pid = 4,
+    loc = Vector(0, 0, 128),
+    abilities = { Mock.NewAbility({ name = "dazzle_shallow_grave", castRange = 900 }) },
+})
+local dyingCarry = Mock.NewUnit({
+    name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0,
+    loc = Vector(300, 0, 128), hp = 200, maxHp = 1500,
+    modifiers = {{ name = "modifier_necrolyte_reapers_scythe", rem = 1.2 }},
+})
+Mock.world.heroes = { dazzle, dyingCarry, fo1 }
+Mock.world.currentBot = dazzle
+assertTrue(HC.Think(dazzle), "Dazzle proactively saves carry from Reaper's Scythe")
+assertEq(dazzle._actions[1].a, "dazzle_shallow_grave", "Dazzle casts Shallow Grave on endangered carry")
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

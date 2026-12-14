@@ -9,6 +9,8 @@ local J = require(GetScriptDirectory()..'/FunLib/jmz_func')
 local W = require(GetScriptDirectory() ..'/FunLib/aba_ward_utility')
 local Customize = require(GetScriptDirectory()..'/Customize/general')
 Customize.ThinkLess = Customize.Enable and Customize.ThinkLess or 1
+local okWardIntel, WardIntel = pcall(require, GetScriptDirectory()..'/ImmortalAI/ward_intel')
+if not okWardIntel then WardIntel = nil end
 
 local nObserverWardCastRange = 500
 local nSentryWardCastRange = 500
@@ -17,15 +19,29 @@ local ObserverWard = nil
 local SentryWard = nil
 
 local hTargetSpot = nil
+local hTargetEnemyWard = nil
+local bPriorDeward = false
 local fLastWardPlantTime = -math.huge
 
 function GetDesire()
-	if J.GetPosition(bot) <= 3 then return false end
-	-- local cacheKey = 'GetWardDesire'..tostring(bot:GetPlayerID())
-	-- local cachedVar = J.Utils.GetCachedVars(cacheKey, 0.6 * (1 + Customize.ThinkLess))
-	-- if DotaTime() > 30 and cachedVar ~= nil then return cachedVar end
+	-- Keep team-wide ward intelligence fresh from all bots (even cores spot enemy ward drops!)
+	if WardIntel and WardIntel.Update then
+		pcall(WardIntel.Update, bot:GetTeam())
+	end
+
+	-- Any hero (including cores!) should quickly kill a free visible enemy Observer right next to them
+	if WardIntel and WardIntel.FindVisibleEnemyWard and X.IsSuitableToWard() then
+		local okW, visWard = pcall(WardIntel.FindVisibleEnemyWard, bot, J.GetPosition(bot) <= 3 and 700 or 1350)
+		if okW and visWard ~= nil and not X.IsEnemyCloserToWardLocation(visWard:GetLocation()) then
+			hTargetEnemyWard = visWard
+			hTargetSpot = nil
+			return RemapValClamped(J.GetHP(bot) * BOT_MODE_DESIRE_VERYHIGH, 0, 1, BOT_MODE_DESIRE_NONE, BOT_MODE_DESIRE_VERYHIGH)
+		end
+	end
+	hTargetEnemyWard = nil
+
+	if J.GetPosition(bot) <= 3 then return BOT_MODE_DESIRE_NONE end
 	local res = GetDesireHelper()
-	-- J.Utils.SetCachedVars(cacheKey, res)
 	return RemapValClamped(J.GetHP(bot) * res, 0, 1, BOT_MODE_DESIRE_NONE, res)
 end
 function GetDesireHelper()
@@ -42,6 +58,10 @@ function GetDesireHelper()
         return BOT_MODE_DESIRE_NONE
     end
 
+	ObserverWard = nil
+	SentryWard = nil
+	bPriorDeward = false
+
     for i = 0, 5 do
         local hItem = bot:GetItemInSlot(i)
         if hItem then
@@ -51,23 +71,6 @@ function GetDesireHelper()
 				break
             end
         end
-    end
-
-    -- Observer
-    if J.CanCastAbility(ObserverWard) then
-        local hAvailabeObserverWardSpots = W.GetAvailabeObserverWardSpots(bot)
-        hTargetSpot = W.GetClosestObserverWardSpot(bot, hAvailabeObserverWardSpots)
-		if hTargetSpot and (not X.IsEnemyCloserToWardLocation(hTargetSpot.location) or J.IsRealInvisible(bot)) then
-			if DotaTime() < 0 and DotaTime() > (J.IsModeTurbo() and -45 or -60) then
-				return BOT_MODE_DESIRE_ABSOLUTE
-			end
-
-			if DotaTime() > fLastWardPlantTime + 1.0 then
-				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 3200 then
-					return BOT_MODE_DESIRE_VERYHIGH
-				end
-			end
-		end
     end
 
 	for i = 0, 5 do
@@ -81,7 +84,42 @@ function GetDesireHelper()
         end
     end
 
-    -- Sentry
+	-- Priority 1: Prior-Knowledge Sentry Deward (enemy ward-drop spy / early ally Obs death / habitual cliff)
+	if J.CanCastAbility(SentryWard) and WardIntel and WardIntel.GetPriorKnowledgeDewardSpot then
+		local okD, dewardSpot = pcall(WardIntel.GetPriorKnowledgeDewardSpot, bot, 3200)
+		if okD and dewardSpot and dewardSpot.location
+		and (not X.IsEnemyCloserToWardLocation(dewardSpot.location) or J.IsRealInvisible(bot))
+		and not W.IsOtherWardClose(dewardSpot.location, 'npc_dota_sentry_wards', 850, true, false)
+		and DotaTime() > fLastWardPlantTime + 1.0 then
+			hTargetSpot = dewardSpot
+			bPriorDeward = true
+			return BOT_MODE_DESIRE_VERYHIGH + 0.04
+		end
+	end
+
+    -- Priority 2: Smart Observer Ward Placement (avoids compromised cliffs, prioritizes active Roshan pit)
+    if J.CanCastAbility(ObserverWard) then
+        local hAvailabeObserverWardSpots = W.GetAvailabeObserverWardSpots(bot)
+		if WardIntel and WardIntel.ChooseBestObserverSpot then
+			local okS, smartSpot = pcall(WardIntel.ChooseBestObserverSpot, bot, hAvailabeObserverWardSpots)
+			hTargetSpot = (okS and smartSpot) or W.GetClosestObserverWardSpot(bot, hAvailabeObserverWardSpots)
+		else
+			hTargetSpot = W.GetClosestObserverWardSpot(bot, hAvailabeObserverWardSpots)
+		end
+		if hTargetSpot and (not X.IsEnemyCloserToWardLocation(hTargetSpot.location) or J.IsRealInvisible(bot)) then
+			if DotaTime() < 0 and DotaTime() > (J.IsModeTurbo() and -45 or -60) then
+				return BOT_MODE_DESIRE_ABSOLUTE
+			end
+
+			if DotaTime() > fLastWardPlantTime + 1.0 then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 3200 then
+					return BOT_MODE_DESIRE_VERYHIGH
+				end
+			end
+		end
+    end
+
+    -- Priority 3: Standard OHA Sentry Ward spots
     if J.CanCastAbility(SentryWard) then
         local hPossibleSentryWardSpots = W.GetPossibleSentryWardSpots(bot)
         hTargetSpot = W.GetClosestSentryWardSpot(bot, hPossibleSentryWardSpots)
@@ -100,7 +138,39 @@ end
 function Think()
 	if J.CanNotUseAction(bot) then return end
 	if J.Utils.IsBotThinkingMeaningfulAction(bot, Customize.ThinkLess, "ward") then return end
+
+	-- Immediately attack & destroy any visible enemy ward!
+	if hTargetEnemyWard ~= nil and J.IsValid(hTargetEnemyWard) then
+		bot:Action_AttackUnit(hTargetEnemyWard, true)
+		return
+	end
+
 	if hTargetSpot then
+		-- If prior-knowledge deward was chosen, prioritize planting Sentry first!
+		if bPriorDeward and SentryWard and J.CanCastAbility(SentryWard) then
+			if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nSentryWardCastRange then
+				if SentryWard:GetName() == 'item_ward_sentry' then
+					bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location)
+				else
+					if SentryWard:GetToggleState() == true then
+						bot:Action_UseAbilityOnEntity(SentryWard, bot)
+						return
+					else
+						bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location)
+					end
+				end
+				fLastWardPlantTime = DotaTime()
+				if WardIntel and WardIntel.MarkSwept then
+					pcall(WardIntel.MarkSwept, bot:GetTeam(), hTargetSpot.location)
+				end
+				bPriorDeward = false
+				return
+			else
+				bot:Action_MoveToLocation(hTargetSpot.location)
+				return
+			end
+		end
+
 		if ObserverWard and J.CanCastAbility(ObserverWard) then
 			if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nObserverWardCastRange then
 				if ObserverWard:GetName() == 'item_ward_observer' then
@@ -114,6 +184,7 @@ function Think()
 					end
 				end
 
+				fLastWardPlantTime = DotaTime()
 				hTargetSpot.plant_time_obs = DotaTime()
 				return
 			else
@@ -140,7 +211,11 @@ function Think()
 					end
 				end
 
+				fLastWardPlantTime = DotaTime()
 				hTargetSpot.plant_time_sentry = DotaTime()
+				if WardIntel and WardIntel.MarkSwept then
+					pcall(WardIntel.MarkSwept, bot:GetTeam(), hTargetSpot.location)
+				end
 				return
 			else
 				bot:Action_MoveToLocation(hTargetSpot.location)

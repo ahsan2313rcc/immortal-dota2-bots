@@ -617,7 +617,7 @@ overrides["npc_dota_hero_legion_commander"] = function(bot, enemies, fight)
                 table.insert(steps, { blink, "location", target:GetLocation() })
             end
             table.insert(steps, { duel, "entity", target })
-            CC.MarkAllyLockdown(bot, target, 4.5)
+            CC.RegisterDuel(bot, target, 4.5)
             CC.RegisterTeamInitiation(bot, "duel", target:GetLocation(), 350, 4.5, { target })
             return execSteps(bot, steps)
         end
@@ -1413,6 +1413,9 @@ function HO.HasOverride(heroName)
     return overrides[heroName] ~= nil
 end
 
+local okSC, SC = pcall(require, GetScriptDirectory() .. "/ImmortalAI/synergy_and_counters")
+if not okSC then SC = nil end
+
 --------------------------------------------------------------------------------
 -- Top-Level OpenHyperAI Hook Entrypoint
 --------------------------------------------------------------------------------
@@ -1422,6 +1425,14 @@ function HO.Think(bot)
     if bot:IsStunned() or bot:IsHexed() or bot:IsSilenced() or bot:IsNightmared() then return false end
     local enemies = bot:GetNearbyHeroes(1450, true, BOT_MODE_NONE) or {}
     if #enemies == 0 then return false end
+
+    -- 1. Cross-hero reactive counter-combos & synergistic team combos first!
+    if SC and SC.Think then
+        local okDid, used = pcall(SC.Think, bot, enemies)
+        if okDid and used then return true end
+    end
+
+    -- 2. Hero-specific multi-step ability+item combos
     local fight = U.EvaluateLocalFight(bot, 1450)
     return HO.TryHeroOverride(bot, enemies, fight)
 end
