@@ -97,29 +97,24 @@ function TD.EvaluateDefense(bot, lane, baseDesire)
         return baseDesire or 0, nil
     end
 
-    -- 1. SMART GIVE-UP RULE: Don't chain-feed into a doomed Tier 1 tower!
-    if tier == 1 and structHpPct < 0.25 and eNear >= 3 and aNear <= 1 then
-        if distToStruct > 900 or U.GetHealthPct(bot) < 0.70 then
+    -- 1. SMART GIVE-UP RULE: Only abandon a truly doomed <18% HP Tier 1 tower with 3+ enemies and 0 defenders!
+    if tier == 1 and structHpPct < 0.18 and eNear >= 3 and aNear == 0 then
+        if distToStruct > 1200 or U.GetHealthPct(bot) < 0.65 then
             return 0.05, { kind = "give_up_t1" }
         end
     end
 
-    -- 2. ANTI-TRICKLE RULE ON TIER 2: When behind, never walk 1v4 into a T2 siege!
-    if tier == 2 and (st.posture == "BEHIND" or st.posture == "DEFEND_BASE")
-        and eNear >= 3 and aNear <= 1 and distToStruct > 1200 then
-        -- Wait for teammates or defend high ground instead of feeding 1v4
-        return math.min(baseDesire or 0, 0.25), nil
-    end
-
-    -- 3. ALL-HANDS HIGH-GROUND / BASE DEFENSE (Tier 3, Barracks, Ancient)
-    if tier >= 3 and (eNear >= 1 or cNear >= 3) then
-        local desire = 0.88
-        if tier == 4 then desire = 0.98
+    -- 2. ALL-HANDS HIGH-GROUND / BASE DEFENSE (Tier 3, Barracks, Ancient)
+    if tier >= 3 and (eNear >= 1 or cNear >= 4) then
+        local desire = 0.86
+        if tier == 4 and eNear >= 1 then desire = 0.98
         elseif eNear >= 2 then desire = 0.94 end
 
-        -- Auto-TP immediately if far from threatened High Ground / Ancient!
+        -- Auto-TP ONLY when enemy HEROES are actively hitting Ancient (>=1) or T3/Rax (>=2),
+        -- we are genuinely far away (>=3400u), and fewer than 3 allies are already defending!
+        local urgentHeroSiege = (tier == 4 and eNear >= 1) or (tier == 3 and eNear >= 2)
         local tp = U.GetTPScroll(bot)
-        if tp and distToStruct >= 2200 and U.GetHealthPct(bot) >= 0.45 then
+        if urgentHeroSiege and tp and distToStruct >= 3400 and aNear < 3 and U.GetHealthPct(bot) >= 0.55 then
             local tpLoc = U.PointTowards(sLoc, U.GetTeamFountain(team), 320)
             return desire, {
                 kind   = "tp_defend",
@@ -127,6 +122,8 @@ function TD.EvaluateDefense(bot, lane, baseDesire)
                 loc    = tpLoc,
                 struct = struct,
                 tier   = tier,
+                eNear  = eNear,
+                cNear  = cNear,
             }
         end
 
@@ -140,9 +137,9 @@ function TD.EvaluateDefense(bot, lane, baseDesire)
         }
     end
 
-    -- 4. Standard Tier 1 / Tier 2 active defense boost when we CAN win the defense
-    if eNear >= 1 and (aNear + 1) >= eNear and distToStruct <= 2800 then
-        return math.max(baseDesire or 0, 0.78), {
+    -- 3. Active Tier 1 / Tier 2 defense boost so bots actually defend towers instead of ignoring them!
+    if eNear >= 1 and distToStruct <= 3200 then
+        return math.max(baseDesire or 0, 0.80), {
             kind   = "tower_defend",
             struct = struct,
             tier   = tier,
@@ -157,16 +154,14 @@ end
 
 --------------------------------------------------------------------------------
 -- Public API: Execute Smart Tower & High-Ground Defense Micro
--- Returns true if ImmortalAI handled this defense tick cleanly
+-- Handles urgent TP-defend & smart Glyph, then returns false so OHA's battle-tested
+-- Defend.DefendThink() actively clears waves, casts spells, and fights pushers!
 --------------------------------------------------------------------------------
 function TD.ExecuteDefense(bot, lane, plan)
     if not U.IsValidUnit(bot) or not plan then return false end
     if plan.kind == "give_up_t1" then return false end
 
-    local team = bot:GetTeam()
-    local fountain = U.GetTeamFountain(team)
-
-    -- 1. Urgent Auto-TP to High Ground / Ancient
+    -- 1. Urgent Auto-TP to threatened High Ground / Ancient
     if plan.kind == "tp_defend" and plan.item and plan.loc then
         if plan.item:IsFullyCastable() then
             bot:Action_UseAbilityOnLocation(plan.item, plan.loc)
@@ -176,11 +171,8 @@ function TD.ExecuteDefense(bot, lane, plan)
 
     local struct = plan.struct
     if not U.IsValidUnit(struct) then return false end
-    local sLoc = struct:GetLocation()
-    local bLoc = bot:GetLocation()
-    local st = MS.GetState(team)
 
-    -- 2. Smart Glyph: protect Tier 2 / Tier 3 / Barracks / Ancient when under heavy attack!
+    -- 2. Smart Glyph: protect Tier 2 / Tier 3 / Barracks / Ancient actively taking hero damage!
     if plan.tier >= 2 and U.GetHealthPct(struct) < 0.55 and (plan.eNear >= 1 or plan.cNear >= 3) then
         if GetGlyphCooldown and GetGlyphCooldown() <= 0 then
             if struct.TimeSinceDamagedByAnyHero and struct:TimeSinceDamagedByAnyHero() < 3.0 then
@@ -189,84 +181,25 @@ function TD.ExecuteDefense(bot, lane, plan)
         end
     end
 
-    -- Hero-Specific High-Ground Defense Anchor:
-    --   * waveclear_defender    (KotL, Sniper, Lina, Jakiro, Medusa, Bex): hold deep 520u behind T3 nuking waves!
-    --   * counter_init_defender (Enigma, ES, Tide, Magnus, Mars, WW, Largo): stage off-angle behind T3 for 3-man counter-init!
-    --   * frontline_defender    : anchor 260u behind T3 protecting ranged backliners!
-    local prof = HMP.GetProfile(bot)
-    local backDist = (plan.tier >= 3) and 380 or 300
-    if prof.defendStyle == "waveclear_defender" then
-        backDist = (plan.tier >= 3) and 520 or 420
-    elseif prof.defendStyle == "frontline_defender" then
-        backDist = (plan.tier >= 3) and 260 or 220
-    end
-    local safeAnchor = U.PointTowards(sLoc, fountain, backDist)
-    if prof.defendStyle == "counter_init_defender" and plan.tier >= 3 then
-        -- Perpendicular off-angle behind high ground so enemy initiation can't catch us alongside our carry!
-        local dx = fountain.x - sLoc.x
-        local dy = fountain.y - sLoc.y
-        local len = math.sqrt(dx * dx + dy * dy)
-        if len > 1 then
-            safeAnchor = Vector(safeAnchor.x - (dy / len) * 280, safeAnchor.y + (dx / len) * 280, safeAnchor.z or 256)
-        end
-    end
-
-    -- Walk to defense anchor first if far away
-    if U.Dist2D(bLoc, sLoc) > 1250 then
-        bot:Action_MoveToLocation(safeAnchor)
-        return true
-    end
-
-    -- 3. HIGH-GROUND DISCIPLINE: Clear enemy lane/siege creeps FIRST to activate Backdoor Protection!
-    -- Waveclear defenders ALWAYS prioritize clearing waves even on Tier 2!
-    local enemyCreeps = bot:GetNearbyLaneCreeps(1150, true) or {}
-    local shouldPrioritizeWave = (plan.tier >= 3 and (plan.eNear >= 2 or st.posture == "DEFEND_BASE"))
-        or (prof.defendStyle == "waveclear_defender" and plan.tier >= 2)
-    if shouldPrioritizeWave and #enemyCreeps >= 1 then
-        local bestCreep, bestCreepScore = nil, -9999
-        for i = 1, #enemyCreeps do
-            local c = enemyCreeps[i]
-            if U.IsValidEnemy(c) and U.Dist2D(c:GetLocation(), sLoc) <= 950 then
-                local sc = 100 - U.Dist2D(bLoc, c:GetLocation()) * 0.05
-                if string.find(c:GetUnitName() or "", "siege") then sc = sc + 80 end
-                if sc > bestCreepScore then
-                    bestCreepScore = sc
-                    bestCreep = c
-                end
-            end
-        end
-        if bestCreep then
-            bot:Action_AttackUnit(bestCreep, true)
-            return true
-        end
-    end
-
-    -- 4. Focus the enemy hero assaulting our tower (using Teamfight Focus Priority!)
-    local nearEnemies = bot:GetNearbyHeroes(1350, true, BOT_MODE_NONE) or {}
-    local nearAllies  = bot:GetNearbyHeroes(1450, false, BOT_MODE_NONE) or {}
-
-    if #nearEnemies >= 1 then
-        -- Counter-initiators hold their off-angle on T3 until enemy commits close (<850u) or we outnumber them
-        local focusTarget = TFC.SelectTeamfightFocus(bot, nearEnemies, nearAllies)
-        if focusTarget then
-            local fLoc = focusTarget:GetLocation()
-            local distTargetFromStruct = U.Dist2D(fLoc, sLoc)
-            local canReachSafely = distTargetFromStruct <= ((bot:GetAttackRange() or 150) + 550)
-                or (#nearAllies >= #nearEnemies)
-            if prof.defendStyle == "counter_init_defender" and plan.tier >= 3
-                and distTargetFromStruct > 820 and #nearAllies < #nearEnemies then
-                canReachSafely = false
-            end
-            if canReachSafely then
-                bot:Action_AttackUnit(focusTarget, true)
+    -- 3. Focus high-priority enemy pusher in range, or let OHA DefendThink fight & clear waves cleanly!
+    local sLoc = struct:GetLocation()
+    local bLoc = bot:GetLocation()
+    if U.Dist2D(bLoc, sLoc) <= 1350 then
+        local nearEnemies = bot:GetNearbyHeroes(1300, true, BOT_MODE_NONE) or {}
+        local nearAllies  = bot:GetNearbyHeroes(1450, false, BOT_MODE_NONE) or {}
+        if #nearEnemies >= 1 then
+            local focusTarget = TFC.SelectTeamfightFocus(bot, nearEnemies, nearAllies)
+            if focusTarget and U.Dist2D(bLoc, focusTarget:GetLocation()) <= ((bot:GetAttackRange() or 150) + 450) then
+                bot:SetTarget(focusTarget)
+                bot:Action_AttackUnit(focusTarget, false)
                 return true
             end
         end
     end
 
-    -- 5. Hold the safe hero-specific High-Ground anchor behind the tower!
-    bot:Action_MoveToLocation(safeAnchor)
-    return true
+    -- Hand off movement & waveclear cleanly to OHA's Defend.DefendThink(bot, lane)
+    -- so bots NEVER stand idle behind a tower watching it fall!
+    return false
 end
 
 return TD

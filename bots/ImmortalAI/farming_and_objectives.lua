@@ -105,19 +105,19 @@ function FO.AdjustFarmDesire(bot, baseDesire)
         d = d + 0.10
     end
 
-    -- C. ACTIVE 90s TEAM POWER SPIKE: Stop AFK farming and convert our BKB/Blink/Deso into fights & objectives!
+    -- C. ACTIVE 90s TEAM POWER SPIKE: Slightly prefer fighting/objectives over passive jungle, without killing farm!
     if timing.teamSpikeActive and not timing.holdForTiming then
         if prof.farmStyle == "tempo_battle" or prof.gankStyle == "pickoff_hunter"
             or (prof.gankStyle == "ult_cd_playmaker" and timing.ultReady) then
-            d = d - 0.22
+            d = d - 0.08
         else
-            d = d - 0.12
+            d = d - 0.04
         end
     end
 
-    -- D. WON TEAMFIGHT -> STOP FARMING NEUTRALS AND TAKE TOWERS / ROSHAN / BARRACKS!
-    if st.aliveAllies - st.aliveEnemies >= 2 and st.aliveAllies >= 3 and getNow() >= 720 then
-        d = math.min(d, 0.30)
+    -- D. MAJOR WON TEAMFIGHT (3+ advantage) -> prefer pushing / Roshan over jungle
+    if st.aliveAllies - st.aliveEnemies >= 3 and st.aliveAllies >= 3 and getNow() >= 900 then
+        d = math.min(d, 0.42)
     end
 
     return math.max(0.0, math.min(0.92, d))

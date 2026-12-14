@@ -86,14 +86,14 @@ function GetDesireHelper()
 
 	-- Priority 1: Prior-Knowledge Sentry Deward (enemy ward-drop spy / early ally Obs death / habitual cliff)
 	if J.CanCastAbility(SentryWard) and WardIntel and WardIntel.GetPriorKnowledgeDewardSpot then
-		local okD, dewardSpot = pcall(WardIntel.GetPriorKnowledgeDewardSpot, bot, 3200)
+		local okD, dewardSpot = pcall(WardIntel.GetPriorKnowledgeDewardSpot, bot, 2000)
 		if okD and dewardSpot and dewardSpot.location
 		and (not X.IsEnemyCloserToWardLocation(dewardSpot.location) or J.IsRealInvisible(bot))
 		and not W.IsOtherWardClose(dewardSpot.location, 'npc_dota_sentry_wards', 850, true, false)
 		and DotaTime() > fLastWardPlantTime + 1.0 then
 			hTargetSpot = dewardSpot
 			bPriorDeward = true
-			return BOT_MODE_DESIRE_VERYHIGH + 0.04
+			return BOT_MODE_DESIRE_HIGH
 		end
 	end
 

@@ -64,14 +64,14 @@ local nShrineOfWisdomTeam = TEAM_RADIANT
 function GetDesire()
 	immortalRuneLoc = nil
 	local res = GetDesireHelper()
-	if ImmortalRune and ImmortalRune.EvaluateRuneDesire then
+	if res > 0 and ImmortalRune and ImmortalRune.EvaluateRuneDesire then
 		local okR, adj, rLoc = pcall(ImmortalRune.EvaluateRuneDesire, bot, J.GetPosition(bot), res)
 		if okR and type(adj) == "number" then
 			res = adj
 			immortalRuneLoc = rLoc
 		end
 	end
-	if ImmortalHelp and ImmortalHelp.StickyDesire then
+	if res > 0 and ImmortalHelp and ImmortalHelp.StickyDesire then
 		local okS, stRes = pcall(ImmortalHelp.StickyDesire, bot, "rune", res, 2.0)
 		if okS and type(stRes) == "number" then res = stRes end
 	end
@@ -278,15 +278,6 @@ function Think()
 	or bot:GetCurrentActionType() == BOT_ACTION_TYPE_PICK_UP_RUNE
 	then
 		return
-	end
-
-	-- ImmortalAI Pre-Spawn Power/Water Rune Positioning & Split River Contest
-	if immortalRuneLoc ~= nil then
-		local distR = GetUnitToLocationDistance(bot, immortalRuneLoc)
-		if distR > 160 then
-			bot:Action_MoveToLocation(immortalRuneLoc)
-			return
-		end
 	end
 
 	-- Wisdom Rune

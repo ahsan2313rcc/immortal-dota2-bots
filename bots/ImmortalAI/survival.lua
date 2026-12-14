@@ -361,18 +361,15 @@ function SV.TryClutchSave(bot)
         end
     end
 
-    -- 7. Clutch BKB-TP or Cooldown-Aware Safe TP Out!
-    --    If enemy has NO ready interrupt (either we're magic immune with 0 BKB-piercing disables,
-    --    OR enemy_intel confirms all nearby disables are on CD!), TP straight home!
-    if isRetreating and hpPct < 0.45 and #enemies >= 1 then
-        local tp = U.GetTPScroll(bot)
-        if tp then
-            local safeBkbTP = bot:IsMagicImmune() and (threat.readyBkbPiercing == 0)
-            local safeCdTP  = (threat.readyDisables == 0) and (not urgency.urgentSave)
-            if safeBkbTP or safeCdTP then
+    -- 7. Clutch BKB-TP Out ONLY when genuinely trapped far from fountain (<28% HP, >=2 enemies, magic immune)!
+    if isRetreating and hpPct < 0.28 and #enemies >= 2 and bot:IsMagicImmune() and (threat.readyBkbPiercing == 0) then
+        local distFnt = (bot.DistanceFromFountain and bot:DistanceFromFountain()) or 5000
+        if distFnt > 3000 then
+            local tp = U.GetTPScroll(bot)
+            if tp then
                 local fountain = U.GetTeamFountain(team)
                 bot:Action_UseAbilityOnLocation(tp, fountain)
-                return true, safeBkbTP and "clutch_bkb_tp_out" or "clutch_cd_aware_tp_out"
+                return true, "clutch_bkb_tp_out"
             end
         end
     end

@@ -423,8 +423,8 @@ local ursa = Mock.NewUnit({
     loc = Vector(200, 0, 128), attackRange = 150,
 })
 Mock.world.heroes = { sniper, ursa }
-local kiteDesire, kitePlay = PM.Evaluate(sniper, 2)
-assertTrue(kiteDesire >= 0.70 and kitePlay ~= nil and kitePlay.kind == "kite_back",
+local kitePlay = PM.FindKiteStep(sniper)
+assertTrue(kitePlay ~= nil and kitePlay.desire >= 0.70 and kitePlay.kind == "kite_back",
     "Playmaking kites ranged Sniper back when melee Ursa closes into melee range")
 
 -- 6C: Smoke of Deceit Playmaking when 2+ allies grouped out of enemy vision
@@ -438,8 +438,8 @@ local allyB = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, p
 local farEnemy = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, loc = Vector(2000, 2000, 128) })
 Mock.world.heroes = { smoker, allyA, allyB, farEnemy }
 Mock.world.dotaTime = 600
-local smokeDesire, smokePlay = PM.Evaluate(smoker, 4)
-assertTrue(smokeDesire >= 0.75 and smokePlay ~= nil and smokePlay.kind == "use_smoke",
+local smokePlay = PM.FindSmokeOrFlankPlay(smoker, 4)
+assertTrue(smokePlay ~= nil and smokePlay.desire >= 0.75 and smokePlay.kind == "use_smoke",
     "Playmaking pops Smoke of Deceit when allies are grouped out of enemy vision")
 
 --------------------------------------------------------------------------------
@@ -1320,6 +1320,94 @@ assertTrue(stickyD > baseD + 0.04, "StickyDesire adds hysteresis bonus while com
 Mock.world.gameTime = 370; Mock.world.dotaTime = 370
 local expiredD = H.StickyDesire(midHero, "farm", baseD, 2.5)
 assertEq(expiredD, baseD, "StickyDesire expires cleanly after commitment window")
+end
+
+--------------------------------------------------------------------------------
+-- 21. Live-Play Decisiveness, Zero-TP-Spam & Out-of-Position Punish
+--------------------------------------------------------------------------------
+do
+section("21. Live-Play Decisiveness, Zero-TP-Spam & Out-of-Position Punish")
+local TD  = require(GetScriptDirectory() .. "/ImmortalAI/tower_defense")
+local SV  = require(GetScriptDirectory() .. "/ImmortalAI/survival")
+local TFC = require(GetScriptDirectory() .. "/ImmortalAI/teamfight_and_chase")
+local FS  = require(GetScriptDirectory() .. "/ImmortalAI/fow_and_smoke")
+local EI  = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+TFC.ResetForTest(); FS.ResetForTest(); EI.ResetForTest()
+
+-- 1. Tower Defense does NOT waste TP when ONLY creeps approach T3 (0 enemy heroes)!
+Mock.world.gameTime = 1400; Mock.world.dotaTime = 1400
+local radT3 = Mock.NewUnit({
+    name = "dota_goodguys_tower3_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2200, maxHp = 2500, loc = Vector(-4600, -4100, 256),
+})
+Mock.world.towers = { [TEAM_RADIANT] = { [TOWER_MID_3] = radT3 } }
+local tpItem = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true })
+local farCarry = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, hp = 1800, maxHp = 1800,
+    loc = Vector(2000, 1500, 128), items = { [15] = tpItem },
+})
+local c1 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-4400, -4000, 256) })
+local c2 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-4350, -4000, 256) })
+local c3 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-4300, -4000, 256) })
+local c4 = Mock.NewUnit({ name = "npc_dota_creep_badguys_ranged", team = TEAM_DIRE, isHero = false, loc = Vector(-4250, -4000, 256) })
+Mock.world.currentBot = farCarry
+Mock.world.heroes = { farCarry }
+Mock.world.creeps = { c1, c2, c3, c4 }
+local tdDesire, tdPlan = TD.EvaluateDefense(farCarry, LANE_MID, 0.2)
+assertTrue(tdPlan == nil or tdPlan.kind ~= "tp_defend",
+    "TowerDefense does NOT burn TP on T3 creeps alone when 0 enemy heroes are present")
+
+-- 2. Survival does NOT burn TP casually at 40% HP 1v1 without BKB!
+local retHero = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, hp = 400, maxHp = 1000,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_RETREAT, magicImmune = false,
+    items = { [15] = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true }) },
+})
+local oneEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 5, hp = 900, maxHp = 900,
+    loc = Vector(600, 0, 128), canBeSeen = true,
+})
+Mock.world.currentBot = retHero
+Mock.world.heroes = { retHero, oneEnemy }
+local didCasualTP, tpAct = SV.TryClutchSave(retHero)
+assertTrue(not didCasualTP or tpAct ~= "clutch_cd_aware_tp_out",
+    "Survival never wastes TP scroll casually when retreating 1v1 without BKB")
+
+-- 3. Out-of-position isolated enemy triggers decisive focus_attack punish!
+local ally1 = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, hp = 1500, maxHp = 1600, loc = Vector(0, 0, 128) })
+local ally2 = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, hp = 1100, maxHp = 1200, loc = Vector(200, 0, 128) })
+local oopEnemy = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, hp = 1000, maxHp = 1100, loc = Vector(750, 0, 128), canBeSeen = true })
+Mock.world.currentBot = ally1
+Mock.world.heroes = { ally1, ally2, oopEnemy }
+Mock.world.towers = {}
+local tfPlan = TFC.EvaluateTeamfight(ally1)
+assertEq(tfPlan.action, "focus_attack", "EvaluateTeamfight decisively attacks isolated out-of-position enemy")
+assertEq(tfPlan.reason, "punish_enemy_out_of_position", "EvaluateTeamfight tags isolated enemy as out-of-position punish")
+
+-- 4. Smoke cooldown prevents immediate re-gathering loop after timeout!
+FS.ResetForTest()
+Mock.world.gameTime = 800; Mock.world.dotaTime = 800
+local sCarrier = Mock.NewUnit({
+    name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 4, hp = 900, maxHp = 900, mp = 500, maxMp = 500,
+    loc = Vector(-2000, -2000, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_smoke_of_deceit", isItem = true, cooldownReady = true }) },
+})
+local sAlly1 = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, hp = 1400, maxHp = 1400, mp = 400, maxMp = 400, loc = Vector(-1000, -2000, 128),
+    abilities = { Mock.NewAbility({ name = "mars_arena_of_blood", level = 1, isUltimate = true, cooldownReady = true }) } })
+local sAlly2 = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, hp = 1600, maxHp = 1600, mp = 400, maxMp = 400, loc = Vector(-5000, -5000, 128) })
+local sEn1   = Mock.NewUnit({ name = "npc_dota_hero_axe",  team = TEAM_DIRE, pid = 5, loc = Vector(4000, 4000, 128) })
+local sEn2   = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 6, loc = Vector(4100, 4100, 128) })
+Mock.world.currentBot = sAlly1
+Mock.world.heroes = { sCarrier, sAlly1, sAlly2, sEn1, sEn2 }
+local gDir1 = FS.GetSmokeDirective(sAlly1)
+assertTrue(gDir1.active and gDir1.action == "gather", "Smoke starts gathering when >=2 allies are nearby")
+-- Advance 12s -> timeout -> must enter 75s cooldown and NOT restart gathering immediately!
+Mock.world.gameTime = 812; Mock.world.dotaTime = 812
+local gDirTimeout = FS.GetSmokeDirective(sAlly1)
+assertTrue(not gDirTimeout.active, "Smoke times out after 10s cleanly")
+Mock.world.gameTime = 815; Mock.world.dotaTime = 815
+local gDirCooldown = FS.GetSmokeDirective(sAlly1)
+assertTrue(not gDirCooldown.active, "Smoke respects 75s cooldown and never loops aimless gathering")
 end
 
 print(string.format("\n========================================"))

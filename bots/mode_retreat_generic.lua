@@ -782,14 +782,4 @@ function X.ConsiderCompleteItem()
     return 0
 end
 
-function Think()
-    if bot == nil or not bot:IsAlive() then return end
-    if bot:IsChanneling() then return end
-    if ImmortalSurvival and ImmortalSurvival.ExecuteRetreat then
-        local ok, did = pcall(ImmortalSurvival.ExecuteRetreat, bot)
-        if ok and did then return end
-    end
-    bot:Action_MoveToLocation(J.GetTeamFountain())
-end
-
 return X

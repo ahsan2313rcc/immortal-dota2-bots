@@ -594,30 +594,28 @@ function Think()
 	if GameTime() >= (bot._farm_repick_at or 0) then
 		bot._farm_repick_at = GameTime() + 1.0
 
-		local avail = J.Role['availableCampTable'] or availableCamp
-		local immortalCamp = nil
-		if ImmortalFarm and ImmortalFarm.SelectBestFarmCamp and avail and #avail > 0 then
-			local okC, picked = pcall(ImmortalFarm.SelectBestFarmCamp, bot, avail)
-			if okC and picked then immortalCamp = picked end
-		end
-
-		if immortalCamp then
-			preferedCamp = immortalCamp
-		else
-			local old = preferedCamp
-			if old then
-				local oldDist = old and GetUnitToLocationDistance(bot, old.cattr.location) or 9e9
-				local nearest = J.Site.GetClosestNeutralSpwan(bot, avail)
-				if nearest then
-					local newDist = GetUnitToLocationDistance(bot, nearest.cattr.location)
-					-- switch if we save >800 units or ETA improves a lot and danger isn’t worse
-					if newDist + 200 < oldDist and not J.Site.IsCampDangerous(bot, nearest) then
-						preferedCamp = nearest
-					end
+		local old = preferedCamp
+		if old then
+			local oldDist = old and GetUnitToLocationDistance(bot, old.cattr.location) or 9e9
+			local avail = J.Role['availableCampTable']
+			local nearest = J.Site.GetClosestNeutralSpwan(bot, avail)
+			if nearest then
+				local newDist = GetUnitToLocationDistance(bot, nearest.cattr.location)
+				-- switch only if we save >200 units and danger isn't worse (prevents camp ping-ponging!)
+				if newDist + 200 < oldDist and not J.Site.IsCampDangerous(bot, nearest) then
+					preferedCamp = nearest
 				end
-			else
-				preferedCamp = J.Site.GetClosestNeutralSpwan(bot, availableCamp);
 			end
+		else
+			local avail = J.Role['availableCampTable'] or availableCamp
+			local immortalCamp = nil
+			if ImmortalFarm and ImmortalFarm.SelectBestFarmCamp and avail and #avail > 0 then
+				local okC, picked = pcall(ImmortalFarm.SelectBestFarmCamp, bot, avail)
+				if okC and picked and not J.Site.IsCampDangerous(bot, picked) then
+					immortalCamp = picked
+				end
+			end
+			preferedCamp = immortalCamp or J.Site.GetClosestNeutralSpwan(bot, availableCamp)
 		end
 	end
 	
@@ -627,15 +625,6 @@ function Think()
 		local targetFarmLoc = preferedCamp.cattr.location;
 		local cDist = GetUnitToLocationDistance(bot, targetFarmLoc);
 		local nNeutrals = bot:GetNearbyCreeps(900, true);
-
-		-- Self-stacking at :53-:55 when camp can't die before :00 respawn!
-		if ImmortalFarm and ImmortalFarm.ShouldSelfStackCamp and cDist <= 550 and #nNeutrals >= 2 then
-			local okSt, pullLoc = pcall(ImmortalFarm.ShouldSelfStackCamp, bot, targetFarmLoc, nNeutrals)
-			if okSt and pullLoc then
-				bot:Action_MoveToLocation(pullLoc)
-				return
-			end
-		end
 
 		-- Don't steal farm from an ally already at this camp
 		local nAllyNearCamp = J.GetAlliesNearLoc(targetFarmLoc, 800)

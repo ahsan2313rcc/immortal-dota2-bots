@@ -168,38 +168,30 @@ function GetDesireHelper()
 	immortalRuneGankDir = nil
 	bUseImmortalPlay    = false
 
-	-- Coordinated 3-4 Man Smoke-Gank Rally (Item-Timing / Playmaker Ult / Comeback Smoke!)
-	if ImmortalSmoke and ImmortalSmoke.GetSmokeDirective then
-		local okS, sDir = pcall(ImmortalSmoke.GetSmokeDirective, bot)
-		if okS and sDir and sDir.active and sDir.desire > 0 then
-			immortalSmokeDir = sDir
-			return Clamp(sDir.desire, 0, 0.94)
-		end
-	end
-
-	-- Power Rune -> Sidelane Gank Conversion (Haste / DD / Invis / Arcane!)
-	if ImmortalRune and ImmortalRune.EvaluateRuneGank then
-		local okRG, rgDir = pcall(ImmortalRune.EvaluateRuneGank, bot, J.GetPosition(bot))
-		if okRG and rgDir and rgDir.active and rgDir.desire > 0 then
-			immortalRuneGankDir = rgDir
-			return Clamp(rgDir.desire, 0, 0.90)
-		end
-	end
-
-	-- Secondary Map Objectives (Tormentor 15:00+, Shrines of Wisdom 7:00, Healing Lotus 3:00!)
-	if ImmortalObj and ImmortalObj.EvaluateObjectiveRoam then
-		local okO, oDir = pcall(ImmortalObj.EvaluateObjectiveRoam, bot)
-		if okO and oDir and oDir.active and oDir.desire > 0 then
-			immortalObjDir = oDir
-			return Clamp(oDir.desire, 0, 0.88)
-		end
-	end
-
+	-- Instant micro: Skillshot dodge & AoE danger-zone escape (never causes wandering!)
 	if Playmaking and Playmaking.Evaluate then
 		local okP, pmDesire = pcall(Playmaking.Evaluate, bot, J.GetPosition(bot))
 		if okP and type(pmDesire) == "number" and pmDesire > 0 then
 			bUseImmortalPlay = true
 			return Clamp(pmDesire, 0, 0.96)
+		end
+	end
+
+	-- Power Rune -> Sidelane Gank Conversion (only when bot actively holds Haste/DD/Invis/Arcane!)
+	if ImmortalRune and ImmortalRune.EvaluateRuneGank then
+		local okRG, rgDir = pcall(ImmortalRune.EvaluateRuneGank, bot, J.GetPosition(bot))
+		if okRG and rgDir and rgDir.active and rgDir.desire > 0 then
+			immortalRuneGankDir = rgDir
+			return Clamp(rgDir.desire, 0, 0.84)
+		end
+	end
+
+	-- Coordinated Smoke-Gank Rally (strict cooldown, nearby allies only, capped below defense/fights)
+	if ImmortalSmoke and ImmortalSmoke.GetSmokeDirective then
+		local okS, sDir = pcall(ImmortalSmoke.GetSmokeDirective, bot)
+		if okS and sDir and sDir.active and sDir.desire > 0 then
+			immortalSmokeDir = sDir
+			return Clamp(sDir.desire, 0, 0.80)
 		end
 	end
 
@@ -209,9 +201,9 @@ end
 function Think()
     if J.CanNotUseAction(bot) then return end
 
-	if immortalSmokeDir and ImmortalSmoke and ImmortalSmoke.ExecuteSmokeDirective then
-		local okES, didSmoke = pcall(ImmortalSmoke.ExecuteSmokeDirective, bot, immortalSmokeDir)
-		if okES and didSmoke then return end
+	if bUseImmortalPlay and Playmaking and Playmaking.Execute then
+		local okE, didPlay = pcall(Playmaking.Execute, bot)
+		if okE and didPlay then return end
 	end
 
 	if immortalRuneGankDir and immortalRuneGankDir.active then
@@ -229,22 +221,9 @@ function Think()
 		end
 	end
 
-	if immortalObjDir and immortalObjDir.active and immortalObjDir.loc then
-		local dist = GetUnitToLocationDistance(bot, immortalObjDir.loc)
-		if immortalObjDir.kind == "tormentor" and dist <= 650 then
-			local neutrals = bot:GetNearbyNeutralCreeps(750) or {}
-			if J.IsValid(neutrals[1]) then
-				bot:Action_AttackUnit(neutrals[1], true)
-				return
-			end
-		end
-		bot:Action_MoveToLocation(immortalObjDir.loc)
-		return
-	end
-
-	if bUseImmortalPlay and Playmaking and Playmaking.Execute then
-		local okE, didPlay = pcall(Playmaking.Execute, bot)
-		if okE and didPlay then return end
+	if immortalSmokeDir and ImmortalSmoke and ImmortalSmoke.ExecuteSmokeDirective then
+		local okES, didSmoke = pcall(ImmortalSmoke.ExecuteSmokeDirective, bot, immortalSmokeDir)
+		if okES and didSmoke then return end
 	end
 
 	if J.Utils.IsBotThinkingMeaningfulAction(bot, Customize.ThinkLess, "roam") then return end

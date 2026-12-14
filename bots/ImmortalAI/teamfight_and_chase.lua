@@ -355,8 +355,22 @@ function TFC.EvaluateTeamfight(bot)
         return { action = "none", desire = 0 }
     end
 
-    -- If single isolated enemy trying to flee -> use Smart Chase logic!
-    if enemyCnt == 1 and U.Dist2D(bot:GetLocation(), focusTarget:GetLocation()) > (bot:GetAttackRange() or 150) + 120 then
+    -- DECISIVE OUT-OF-POSITION PUNISH: If an enemy hero is isolated or outnumbered nearby
+    -- (and not safely under their own tower), jump and burst them immediately!
+    local fLoc = focusTarget:GetLocation()
+    if (enemyCnt == 1 or allyCnt >= enemyCnt + 1)
+        and U.GetHealthPct(bot) >= 0.40
+        and not isUnderEnemyTower(bot, fLoc) then
+        return {
+            action = "focus_attack",
+            target = focusTarget,
+            desire = 0.86,
+            reason = "punish_enemy_out_of_position",
+        }
+    end
+
+    -- If single isolated enemy under tower or low HP bot -> use Smart Chase safety check!
+    if enemyCnt == 1 and U.Dist2D(bot:GetLocation(), fLoc) > (bot:GetAttackRange() or 150) + 120 then
         return TFC.EvaluateChase(bot, focusTarget)
     end
 

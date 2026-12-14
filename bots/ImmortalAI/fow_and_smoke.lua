@@ -22,6 +22,7 @@ local FS = {}
 
 local fowMemory  = {} -- [team] = { updatedAt = t, enemies = { [pid] = { loc, time, heroName, isGanker, visible } } }
 local smokePlans = {} -- [team] = { state, carrierPid, stageLoc, targetLoc, startedAt, marchUntil, reason }
+local smokeCooldownUntil = {} -- [team] = timestamp
 
 local function getNow()
     if GameTime then return GameTime() end
@@ -37,6 +38,7 @@ end
 function FS.ResetForTest()
     fowMemory  = {}
     smokePlans = {}
+    smokeCooldownUntil = {}
 end
 
 --------------------------------------------------------------------------------
@@ -330,6 +332,7 @@ function FS.UpdateSmokePlan(bot)
         end
         if (not anySmoked and now > (plan.startedAt + 3.0)) or now >= (plan.marchUntil or 0) then
             smokePlans[team] = nil
+            smokeCooldownUntil[team] = now + 75.0
             return nil
         end
         return plan
@@ -337,16 +340,17 @@ function FS.UpdateSmokePlan(bot)
 
     -- Handle active GATHERING / POP_SMOKE phase
     if plan and (plan.state == "GATHERING" or plan.state == "POP_SMOKE") then
-        -- Timeout after 18s if teammates couldn't gather
-        if now - plan.startedAt > 18.0 then
+        -- Timeout after 10s if teammates couldn't gather cleanly (prevents aimless wandering!)
+        if now - plan.startedAt > 10.0 then
             smokePlans[team] = nil
+            smokeCooldownUntil[team] = now + 75.0
             return nil
         end
         local carrier, smokeItem = findSmokeCarrier(team)
         if not carrier or not smokeItem then
             -- Smoke was popped! Transition to MARCHING!
             plan.state = "MARCHING"
-            plan.marchUntil = now + 26.0
+            plan.marchUntil = now + 24.0
             plan.targetLoc = pickSmokeHuntTarget(team)
             return plan
         end
@@ -356,8 +360,8 @@ function FS.UpdateSmokePlan(bot)
         local nearAllyCount = countAlliesNear(team, cLoc, 800)
         local nearEnemyCount = countVisibleEnemiesNear(cLoc, 1150)
 
-        -- Ready to pop Smoke when >= 3 allies are grouped (or >= 2 after 10s wait) and NO enemy within 1150u!
-        local needed = (now - plan.startedAt >= 10.0) and 2 or 3
+        -- Ready to pop Smoke when >= 3 allies are grouped (or >= 2 after 5s wait) and NO enemy within 1150u!
+        local needed = (now - plan.startedAt >= 5.0) and 2 or 3
         if nearAllyCount >= needed and nearEnemyCount == 0 then
             plan.state = "POP_SMOKE"
         else
@@ -367,16 +371,20 @@ function FS.UpdateSmokePlan(bot)
         return plan
     end
 
-    -- Evaluate starting a NEW Smoke Rally (only after 7:00, >= 3 allies alive)
-    if now < 420.0 or st.aliveAllies < 3 or st.aliveEnemies < 2 then
+    -- Evaluate starting a NEW Smoke Rally (respecting 75s team cooldown!)
+    if now < 420.0 or now < (smokeCooldownUntil[team] or 0) or st.aliveAllies < 3 or st.aliveEnemies < 2 then
         return nil
     end
 
     local carrier, smokeItem = findSmokeCarrier(team)
     if not carrier or not smokeItem then return nil end
 
-    -- Don't start a smoke right next to visible enemies
-    if countVisibleEnemiesNear(carrier:GetLocation(), 1200) > 0 then
+    -- Don't start a smoke right next to visible enemies OR if allies are split far across the map!
+    local cLoc = carrier:GetLocation()
+    if countVisibleEnemiesNear(cLoc, 1200) > 0 then
+        return nil
+    end
+    if countAlliesNear(team, cLoc, 2200) < 2 then
         return nil
     end
 
@@ -406,7 +414,7 @@ function FS.UpdateSmokePlan(bot)
         stageLoc   = pickSafeStagingLoc(team, carrier),
         targetLoc  = pickSmokeHuntTarget(team),
         startedAt  = now,
-        marchUntil = now + 45.0,
+        marchUntil = now + 35.0,
         reason     = reason,
     }
     smokePlans[team] = plan
@@ -432,7 +440,7 @@ function FS.GetSmokeDirective(bot)
     if plan.state == "POP_SMOKE" and plan.carrier == bot and plan.smokeItem and plan.smokeItem:IsFullyCastable() then
         return {
             active = true,
-            desire = 0.90,
+            desire = 0.80,
             action = "pop_smoke",
             item   = plan.smokeItem,
             loc    = plan.targetLoc,
@@ -445,7 +453,7 @@ function FS.GetSmokeDirective(bot)
         if bot:HasModifier("modifier_smoke_of_deceit") then
             return {
                 active = true,
-                desire = 0.88,
+                desire = 0.80,
                 action = "march",
                 loc    = plan.targetLoc,
                 reason = plan.reason,
@@ -454,21 +462,21 @@ function FS.GetSmokeDirective(bot)
         return none
     end
 
-    -- GATHERING phase: pull eligible allies within 3600u to stageLoc
+    -- GATHERING phase: pull ONLY nearby allies within 2400u (never pull Pos 1 farming across the map!)
     if plan.state == "GATHERING" or plan.state == "POP_SMOKE" then
         -- Don't pull a hard carry who is <650g away from finishing a core item (unless they're the carrier)
         if plan.carrier ~= bot and timing.holdForTiming and prof.gankStyle == "core_farmer" then
             return none
         end
         -- Don't pull low-HP/low-mana heroes into a Smoke gank
-        if U.GetHealthPct(bot) < 0.58 or U.GetManaPct(bot) < 0.30 then
+        if U.GetHealthPct(bot) < 0.62 or U.GetManaPct(bot) < 0.35 then
             return none
         end
         local distToStage = U.Dist2D(bLoc, plan.stageLoc)
-        if distToStage <= 3800 then
+        if distToStage <= 2400 then
             return {
                 active = true,
-                desire = (plan.carrier == bot) and 0.86 or 0.82,
+                desire = (plan.carrier == bot) and 0.76 or 0.74,
                 action = "gather",
                 loc    = plan.stageLoc,
                 reason = plan.reason,

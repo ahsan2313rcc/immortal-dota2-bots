@@ -321,11 +321,10 @@ function PM.Evaluate(bot, posRole)
         return 0, nil
     end
 
+    -- Only trigger instant high-value reactive micro (sidestep skillshots & exit lethal AoE zones).
+    -- Avoids wandering flanks, kite-move loops, and unnecessary counter-gank TP spam!
     local play = PM.FindSkillshotDodge(bot)
         or PM.FindAvoidanceZoneEscape(bot)
-        or PM.FindCounterGankTP(bot)
-        or PM.FindKiteStep(bot)
-        or PM.FindSmokeOrFlankPlay(bot, posRole)
 
     local pid = bot:GetPlayerID()
     if play then

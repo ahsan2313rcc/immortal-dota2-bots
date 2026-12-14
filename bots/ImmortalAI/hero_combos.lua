@@ -1206,8 +1206,9 @@ overrides["npc_dota_hero_juggernaut"] = function(bot, enemies, fight)
             or (bot:GetActiveMode() == BOT_MODE_RETREAT and U.GetHealthPct(bot) < 0.45 and #enemies >= 1)
             or (U.HasDispellableDebuff(bot) and #enemies >= 1) then
             local steps = { { spin, "no_target" } }
-            -- Signature Spin-TP escape when critically low & retreating!
-            if bot:GetActiveMode() == BOT_MODE_RETREAT and U.GetHealthPct(bot) < 0.30 then
+            -- Signature Spin-TP escape ONLY when critically low, outnumbered & far from fountain!
+            if bot:GetActiveMode() == BOT_MODE_RETREAT and U.GetHealthPct(bot) < 0.25 and #enemies >= 2
+                and (not bot.DistanceFromFountain or bot:DistanceFromFountain() > 3000) then
                 local tp = U.GetTPScroll(bot)
                 if tp then table.insert(steps, { tp, "location", M.GetTeamFountain(bot:GetTeam()) }) end
             end
