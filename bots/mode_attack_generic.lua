@@ -42,7 +42,7 @@ function GetDesire()
 
 	activePlan = nil
 	if CMM and CMM.EvaluateAttackOrTeamfight then
-		local ok, desire, plan = pcall(CMM.EvaluateAttackOrTeamfight, bot, J.IsInLaningPhase())
+		local ok, desire, plan = pcall(CMM.EvaluateAttackOrTeamfight, bot, J.IsInLaningPhase(), J.GetPosition(bot))
 		if ok and type(desire) == "number" and desire > 0 and plan then
 			activePlan = plan
 			if plan.target and J.IsValidHero(plan.target) then

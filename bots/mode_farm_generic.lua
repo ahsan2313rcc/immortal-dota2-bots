@@ -62,7 +62,7 @@ function GetDesire()
 	-- if DotaTime() > 30 and cachedVar ~= nil then return cachedVar end
 	local res = GetDesireHelper()
 	if ImmortalFarm and ImmortalFarm.AdjustFarmDesire and res > 0 then
-		local okF, adj = pcall(ImmortalFarm.AdjustFarmDesire, bot, res)
+		local okF, adj = pcall(ImmortalFarm.AdjustFarmDesire, bot, res, J.GetPosition(bot))
 		if okF and type(adj) == "number" then res = adj end
 	end
 	if res > 0 then

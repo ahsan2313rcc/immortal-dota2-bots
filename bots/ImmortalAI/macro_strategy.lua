@@ -465,7 +465,7 @@ end
 --------------------------------------------------------------------------------
 -- Public API: Adjust Push Desire Based on Advantage vs Behind Strategy
 --------------------------------------------------------------------------------
-function MS.AdjustPushDesire(bot, lane, baseDesire)
+function MS.AdjustPushDesire(bot, lane, baseDesire, posRole)
     if not U.IsValidUnit(bot) then return baseDesire or 0 end
     local team = bot:GetTeam()
     local st = MS.GetState(team)
@@ -593,7 +593,14 @@ function MS.AdjustPushDesire(bot, lane, baseDesire)
         end
     end
 
-    return math.max(0.0, math.min(0.95, d))
+    -- Dynamic Role / Game Position / Net Worth / Time scaling for Push
+    local okCMM, CMM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/combat_modes")
+    if okCMM and CMM and CMM.GetDynamicDesireMod then
+        local dynMod = CMM.GetDynamicDesireMod(bot, posRole, "push")
+        d = d + dynMod * 0.40
+    end
+
+    return math.max(0.0, math.min(0.90, d))
 end
 
 return MS

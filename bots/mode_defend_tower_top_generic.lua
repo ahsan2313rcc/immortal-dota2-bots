@@ -1,4 +1,5 @@
 local Defend = require( GetScriptDirectory()..'/FunLib/aba_defend')
+local J      = require( GetScriptDirectory()..'/FunLib/jmz_func')
 local okTD, TD = pcall(require, GetScriptDirectory()..'/ImmortalAI/tower_defense')
 if not okTD then TD = nil end
 
@@ -14,7 +15,7 @@ local lastPlan = nil
 function GetDesire()
 	local base = Defend.GetDefendDesire(bot, LANE_TOP)
 	if TD and TD.EvaluateDefense then
-		local ok, adj, plan = pcall(TD.EvaluateDefense, bot, LANE_TOP, base)
+		local ok, adj, plan = pcall(TD.EvaluateDefense, bot, LANE_TOP, base, J.GetPosition(bot))
 		if ok and type(adj) == "number" then
 			lastPlan = plan
 			return adj

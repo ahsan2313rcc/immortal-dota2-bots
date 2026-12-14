@@ -2610,6 +2610,127 @@ assertTrue(pushUnderContest <= 0.48,
     "Push desire yields (<=0.48) when enemy heroes contest within 1350u so Attack/Teamfight (0.86-0.96) always wins first")
 end)()
 
+--------------------------------------------------------------------------------
+-- 30. 15% HP Retreat, Escalating T1-T4/Ancient Defense & Role/Posture/NW/Time Scaling
+--------------------------------------------------------------------------------
+print("\n=== 30. 15% HP Retreat, Escalating Defend Tiers & Role/Posture/NW/Time Scaling ===")
+;(function()
+local CMM = require(GetScriptDirectory() .. "/ImmortalAI/combat_modes")
+local TD  = require(GetScriptDirectory() .. "/ImmortalAI/tower_defense")
+local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local FO  = require(GetScriptDirectory() .. "/ImmortalAI/farming_and_objectives")
+CMM.ResetForTest()
+
+-- 1. 15% HP SURVIVE/RETREAT THRESHOLD
+assertTrue(CMM.RETREAT_HP_THRESHOLD == 0.15, "Hard Survive/Retreat threshold is set to 15% HP")
+Mock.world.dotaTime = 1200
+MS.GetState(TEAM_RADIANT).posture = "EVEN"
+local fighter = Mock.NewUnit({ name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0, level = 14, hp = 320, maxHp = 1600, loc = Vector(1000, 1000, 128), attackDamage = 140 }) -- 20% HP
+local foe     = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 5, level = 13, hp = 700, maxHp = 1300, loc = Vector(1300, 1000, 128), canBeSeen = true })
+Mock.world.currentBot = fighter
+Mock.world.heroes = { fighter, foe }
+Mock.world.towers = {}
+
+local d20 = CMM.EvaluateAttackOrTeamfight(fighter, false, 1)
+assertTrue(d20 >= 0.82, "Bot at 20% HP (>15%) keeps fighting in even skirmish instead of prematurely retreating")
+fighter._hp = 190 -- 11.8% HP (<15%!)
+local d12 = CMM.EvaluateAttackOrTeamfight(fighter, false, 1)
+assertTrue(d12 == 0, "Bot below 15% HP yields fight immediately to Survive/Retreat mode")
+
+-- 2. ESCALATING DEFEND TIER THRESHOLDS (T1 +0, T2 +0.05, T3 +0.15, T4 +0.30, Ancient +0.50)
+assertTrue(TD.TIER_DESIRE_BONUS[1] == 0.00 and TD.TIER_DESIRE_BONUS[2] == 0.05
+    and TD.TIER_DESIRE_BONUS[3] == 0.15 and TD.TIER_DESIRE_BONUS[4] == 0.30
+    and TD.TIER_DESIRE_BONUS[5] == 0.50,
+    "Exact escalating Defend tier bonuses match T1(+0), T2(+0.05), T3(+0.15), T4(+0.30), Ancient(+0.50)")
+
+local defBot = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, level = 14, hp = 1600, maxHp = 1800, loc = Vector(-2000, -2000, 128) })
+local siegeE = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 5, level = 14, hp = 1200, maxHp = 1200, loc = Vector(-1500, -1500, 128), canBeSeen = true })
+Mock.world.currentBot = defBot
+Mock.world.heroes = { defBot, siegeE }
+
+local function evalTier(setupTowersFn, targetLoc)
+    Mock.world.towers = {}
+    Mock.world.barracks = {}
+    Mock.world.ancient = {}
+    setupTowersFn()
+    siegeE._loc = targetLoc
+    defBot._loc = Vector(targetLoc.x - 400, targetLoc.y - 400, 128)
+    Mock.world.dotaTime = Mock.world.dotaTime + 2
+    local d = TD.EvaluateDefense(defBot, LANE_MID, 0.20, 3)
+    return d
+end
+
+local dT1 = evalTier(function()
+    Mock.world.towers[TEAM_RADIANT] = {
+        [TOWER_MID_1] = Mock.NewUnit({ name = "t1", team = TEAM_RADIANT, hp = 1500, maxHp = 1800, loc = Vector(-1500, -1500, 128), isHero = false }),
+        [TOWER_MID_2] = Mock.NewUnit({ name = "t2", team = TEAM_RADIANT, hp = 2500, maxHp = 2500, loc = Vector(-3000, -3000, 128), isHero = false }),
+        [TOWER_MID_3] = Mock.NewUnit({ name = "t3", team = TEAM_RADIANT, hp = 2500, maxHp = 2500, loc = Vector(-4500, -4500, 128), isHero = false }),
+    }
+end, Vector(-1500, -1500, 128))
+
+local dT2 = evalTier(function()
+    Mock.world.towers[TEAM_RADIANT] = {
+        [TOWER_MID_2] = Mock.NewUnit({ name = "t2", team = TEAM_RADIANT, hp = 2000, maxHp = 2500, loc = Vector(-3000, -3000, 128), isHero = false }),
+        [TOWER_MID_3] = Mock.NewUnit({ name = "t3", team = TEAM_RADIANT, hp = 2500, maxHp = 2500, loc = Vector(-4500, -4500, 128), isHero = false }),
+    }
+end, Vector(-3000, -3000, 128))
+
+local dT3 = evalTier(function()
+    Mock.world.towers[TEAM_RADIANT] = {
+        [TOWER_MID_3] = Mock.NewUnit({ name = "t3", team = TEAM_RADIANT, hp = 2000, maxHp = 2500, loc = Vector(-4500, -4500, 128), isHero = false }),
+    }
+end, Vector(-4500, -4500, 128))
+
+local dT4 = evalTier(function()
+    Mock.world.towers[TEAM_RADIANT] = {
+        [TOWER_BASE_1] = Mock.NewUnit({ name = "t4", team = TEAM_RADIANT, hp = 2200, maxHp = 2600, loc = Vector(-5500, -5500, 128), isHero = false }),
+    }
+end, Vector(-5500, -5500, 128))
+
+local dAnc = evalTier(function()
+    Mock.world.towers[TEAM_RADIANT] = {}
+    Mock.world.ancient[TEAM_RADIANT] = Mock.NewUnit({ name = "anc", team = TEAM_RADIANT, hp = 3500, maxHp = 4500, loc = Vector(-5800, -5800, 128), isHero = false })
+end, Vector(-5800, -5800, 128))
+
+assertTrue(dT2 > dT1 and dT3 > dT2 and dT4 >= 0.96 and dAnc >= 0.99,
+    string.format("Defend desire escalates strictly across tiers: T1(%.2f) < T2(%.2f) < T3(%.2f) < T4(%.2f) <= Ancient(%.2f)", dT1, dT2, dT3, dT4, dAnc))
+
+-- 3. DYNAMIC ROLE, GAME POSITION, NET WORTH & TIME SCALING
+Mock.world.dotaTime = 840 -- 14 min (early-mid)
+MS.GetState(TEAM_RADIANT).posture = "EVEN"
+local earlyCarry = Mock.NewUnit({ name = "npc_dota_hero_faceless_void", team = TEAM_RADIANT, pid = 0, level = 10, hp = 1200, maxHp = 1200 })
+earlyCarry.GetNetWorth = function() return 4500 end -- underfarmed early Pos 1
+local softSup = Mock.NewUnit({ name = "npc_dota_hero_earthshaker", team = TEAM_RADIANT, pid = 3, level = 8, hp = 1000, maxHp = 1000 })
+softSup.GetNetWorth = function() return 3800 end
+local hardSup = Mock.NewUnit({ name = "npc_dota_hero_oracle", team = TEAM_RADIANT, pid = 4, level = 7, hp = 900, maxHp = 900 })
+hardSup.GetNetWorth = function() return 3200 end
+
+local cFarmMod = CMM.GetDynamicDesireMod(earlyCarry, 1, "farm")
+local sFarmMod = CMM.GetDynamicDesireMod(hardSup, 5, "farm")
+local sGankMod = CMM.GetDynamicDesireMod(softSup, 4, "gank")
+local cGankMod = CMM.GetDynamicDesireMod(earlyCarry, 1, "gank")
+assertTrue(cFarmMod > sFarmMod and sGankMod > cGankMod,
+    "Desires scale by Role & NW: underfarmed Pos 1 boosts Farm while Pos 4 boosts Gank")
+
+-- Late-game rich carry pivots from Farming to Teamfighting & Pushing!
+Mock.world.dotaTime = 2000 -- 33 min (late game)
+earlyCarry.GetNetWorth = function() return 22000 end
+local lateFarmMod = CMM.GetDynamicDesireMod(earlyCarry, 1, "farm")
+local lateTFMod   = CMM.GetDynamicDesireMod(earlyCarry, 1, "teamfight")
+assertTrue(lateFarmMod < 0 and lateTFMod > 0.10,
+    "Late-game farmed Pos 1 carry shifts desire away from passive Farm into Teamfights")
+
+-- Game Position (Posture): DOMINATING boosts Push vs BEHIND boosting Defend
+MS.GetState(TEAM_RADIANT).posture = "DOMINATING"
+local domPush = CMM.GetDynamicDesireMod(earlyCarry, 1, "push")
+local domDef  = CMM.GetDynamicDesireMod(hardSup, 5, "defend")
+MS.GetState(TEAM_RADIANT).posture = "BEHIND"
+local behPush = CMM.GetDynamicDesireMod(earlyCarry, 1, "push")
+local behDef  = CMM.GetDynamicDesireMod(hardSup, 5, "defend")
+assertTrue(domPush > behPush and behDef > domDef,
+    "Game position scales desires: DOMINATING boosts Push; BEHIND boosts Defend")
+end)()
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

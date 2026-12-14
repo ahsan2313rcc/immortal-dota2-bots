@@ -81,7 +81,7 @@ end
 --------------------------------------------------------------------------------
 -- 1. Hero-Specific Farm Desire Modifier (Item-Timing & Ult-CD Aware!)
 --------------------------------------------------------------------------------
-function FO.AdjustFarmDesire(bot, baseDesire)
+function FO.AdjustFarmDesire(bot, baseDesire, posRole)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return baseDesire or 0 end
     local d = baseDesire or 0
     local team = bot:GetTeam()
@@ -92,6 +92,14 @@ function FO.AdjustFarmDesire(bot, baseDesire)
     -- Never AFK farm while our base is being sieged!
     if st.posture == "DEFEND_BASE" and st.enemiesAtBase >= 2 then
         return math.min(d, 0.10)
+    end
+
+    -- Dynamic Role / Game Position / Net Worth / Time scaling:
+    -- Underfarmed early Pos 1 farms hard (+); farmed late carries & Pos 4/5 supports yield to fights/objectives!
+    local okCMM, CMM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/combat_modes")
+    if okCMM and CMM and CMM.GetDynamicDesireMod then
+        local dynMod = CMM.GetDynamicDesireMod(bot, posRole, "farm")
+        d = d + dynMod * 0.50
     end
 
     -- A. NEAR-TIMING GOLD HOLD: Core is within 650g of BKB/Blink/major spike -> finish it FAST!
@@ -121,7 +129,7 @@ function FO.AdjustFarmDesire(bot, baseDesire)
         d = math.min(d, 0.42)
     end
 
-    return math.max(0.0, math.min(0.92, d))
+    return math.max(0.0, math.min(0.84, d))
 end
 
 --------------------------------------------------------------------------------

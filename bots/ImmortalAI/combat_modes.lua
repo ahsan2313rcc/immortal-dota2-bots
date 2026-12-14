@@ -25,6 +25,18 @@ local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
 
 local CMM = {}
 
+-- Survive / Retreat hard HP threshold: fight decisively down to 15% HP, then retreat!
+CMM.RETREAT_HP_THRESHOLD = 0.15
+
+-- Expected Net Worth per minute curve by role (Pos 1..5) for ahead/underfarmed scaling
+local ROLE_EXPECTED_GPM = {
+    [1] = 560, -- Hard Carry
+    [2] = 520, -- Mid Core
+    [3] = 430, -- Offlane
+    [4] = 290, -- Soft Support
+    [5] = 230, -- Hard Support
+}
+
 -- Shared per-team active teamfight rally state (so ALL 5 allies collapse onto the same clash!)
 local teamFightRally = {} -- [team] = { loc = Vector, target = unit, allies = n, enemies = n, expires = t }
 
@@ -40,6 +52,137 @@ end
 function CMM.ResetForTest()
     teamFightRally = {}
     botPlans = {}
+end
+
+local function inferRole(bot, posRole)
+    if type(posRole) == "number" and posRole >= 1 and posRole <= 5 then
+        return posRole
+    end
+    local pid = (bot and bot.GetPlayerID and bot:GetPlayerID()) or 2
+    return (pid % 5) + 1
+end
+
+--------------------------------------------------------------------------------
+-- Dynamic Desire Modifier: scales every mode cleanly by:
+--   1. Role (Pos 1..5)
+--   2. Game Position / Posture ("DOMINATING" | "EVEN" | "BEHIND" | "DEFEND_BASE")
+--   3. Net Worth relative to Role/Time curve (ahead vs underfarmed)
+--   4. Game Time Phase (early <12m | mid 12-28m | late >=28m)
+--
+-- modeKind: "attack" | "teamfight" | "gank" | "support" | "defend" | "push" | "farm"
+-- Returns: delta (number in [-0.25 .. +0.18]), breakdown (table)
+--------------------------------------------------------------------------------
+function CMM.GetDynamicDesireMod(bot, posRole, modeKind)
+    if not U.IsValidUnit(bot) or not modeKind then
+        return 0.0, { role = 0, posture = 0, nw = 0, time = 0, phase = "mid", nwRatio = 1.0 }
+    end
+
+    local role = inferRole(bot, posRole)
+    local team = bot:GetTeam()
+    local st   = MS.GetState(team)
+    local posture = (st and st.posture) or "EVEN"
+
+    local now  = math.max(0, getNow())
+    local mins = now / 60.0
+    local phase = (mins < 12.0) and "early" or ((mins < 28.0) and "mid" or "late")
+
+    local nw = (bot.GetNetWorth and bot:GetNetWorth())
+        or (((bot.GetLevel and bot:GetLevel()) or 1) * 550)
+    local expectedNW = 600 + (ROLE_EXPECTED_GPM[role] or 400) * math.max(1.0, mins)
+    local nwRatio = nw / math.max(1.0, expectedNW)
+    local isFarmedCarry = (role == 1) and (nw >= 12000 or phase == "late")
+
+    local rMod, pMod, nMod, tMod = 0.0, 0.0, 0.0, 0.0
+
+    -- 1. ROLE SCALING (Pos 1..5)
+    if role == 1 then
+        if modeKind == "farm" then rMod = isFarmedCarry and -0.06 or 0.08
+        elseif modeKind == "gank" then rMod = -0.10
+        elseif modeKind == "teamfight" or modeKind == "attack" then rMod = isFarmedCarry and 0.06 or -0.02
+        elseif modeKind == "push" then rMod = isFarmedCarry and 0.05 or -0.02
+        elseif modeKind == "defend" then rMod = isFarmedCarry and 0.02 or -0.03 end
+    elseif role == 2 then
+        if modeKind == "gank" then rMod = 0.06
+        elseif modeKind == "attack" or modeKind == "teamfight" then rMod = 0.04
+        elseif modeKind == "push" then rMod = 0.02
+        elseif modeKind == "farm" then rMod = (phase == "early") and 0.03 or -0.01 end
+    elseif role == 3 then
+        if modeKind == "teamfight" then rMod = 0.06
+        elseif modeKind == "attack" then rMod = 0.04
+        elseif modeKind == "defend" or modeKind == "push" then rMod = 0.03
+        elseif modeKind == "gank" then rMod = 0.03
+        elseif modeKind == "farm" then rMod = -0.03 end
+    elseif role == 4 then
+        if modeKind == "gank" then rMod = 0.08
+        elseif modeKind == "teamfight" then rMod = 0.04
+        elseif modeKind == "support" then rMod = 0.04
+        elseif modeKind == "defend" then rMod = 0.03
+        elseif modeKind == "farm" then rMod = -0.12 end
+    elseif role == 5 then
+        if modeKind == "support" then rMod = 0.07
+        elseif modeKind == "defend" then rMod = 0.05
+        elseif modeKind == "teamfight" then rMod = 0.03
+        elseif modeKind == "gank" then rMod = -0.02
+        elseif modeKind == "farm" then rMod = -0.16 end
+    end
+
+    -- 2. GAME POSITION / POSTURE SCALING
+    if posture == "DOMINATING" then
+        if modeKind == "push" then pMod = 0.05
+        elseif modeKind == "attack" or modeKind == "teamfight" then pMod = 0.04
+        elseif modeKind == "gank" then pMod = 0.02
+        elseif modeKind == "farm" then pMod = -0.04 end
+    elseif posture == "BEHIND" then
+        if modeKind == "defend" then pMod = 0.06
+        elseif modeKind == "farm" and role <= 3 then pMod = 0.05
+        elseif modeKind == "push" then pMod = -0.06
+        elseif modeKind == "gank" then pMod = -0.04 end
+    elseif posture == "DEFEND_BASE" then
+        if modeKind == "defend" then pMod = 0.10
+        elseif modeKind == "teamfight" then pMod = 0.05
+        elseif modeKind == "farm" then pMod = -0.22
+        elseif modeKind == "gank" then pMod = -0.22
+        elseif modeKind == "push" then pMod = -0.20 end
+    end
+
+    -- 3. NET WORTH vs EXPECTED CURVE SCALING
+    if nwRatio >= 1.15 then
+        -- Rich / ahead of item curve -> press fights & objectives!
+        if modeKind == "attack" or modeKind == "teamfight" then nMod = 0.04
+        elseif modeKind == "push" then nMod = 0.04
+        elseif modeKind == "farm" then nMod = -0.04 end
+    elseif nwRatio < 0.85 and role <= 2 and phase ~= "late" then
+        -- Underfarmed core -> catch up on Gold/XP before forcing low-odds skirmishes!
+        if modeKind == "farm" then nMod = 0.06
+        elseif modeKind == "gank" then nMod = -0.05
+        elseif modeKind == "push" then nMod = -0.04 end
+    end
+
+    -- 4. GAME TIME PHASE SCALING (early / mid / late)
+    if phase == "early" then
+        if modeKind == "farm" and role <= 3 then tMod = 0.04
+        elseif modeKind == "push" then tMod = -0.04
+        elseif modeKind == "defend" then tMod = -0.02 end
+    elseif phase == "mid" then
+        if modeKind == "gank" and (role >= 2 and role <= 4) then tMod = 0.03
+        elseif modeKind == "push" then tMod = 0.02 end
+    else -- "late" (>= 28 min): teamfights & objectives decide the game!
+        if modeKind == "teamfight" then tMod = 0.05
+        elseif modeKind == "defend" then tMod = 0.05
+        elseif modeKind == "push" then tMod = 0.04
+        elseif modeKind == "farm" then tMod = -0.08
+        elseif modeKind == "gank" then tMod = -0.06 end
+    end
+
+    local total = math.max(-0.25, math.min(0.18, rMod + pMod + nMod + tMod))
+    return total, {
+        role    = rMod,
+        posture = pMod,
+        nw      = nMod,
+        time    = tMod,
+        phase   = phase,
+        nwRatio = nwRatio,
+    }
 end
 
 local function isUnderEnemyTower(bot, loc)
@@ -76,9 +219,9 @@ local function isWinnableEngagement(bot, target, nearAllies, nearEnemies, isLani
     local aCnt  = math.max(1, #(nearAllies or {}))
     local eCnt  = math.max(1, #(nearEnemies or {}))
 
-    -- Never suicide at <26% HP unless target is a 1-hit kill right next to us!
-    if myHp < 0.26 and not (tAbs <= 240 and dist <= (bot:GetAttackRange() or 150) + 220) then
-        return false, 0, "low_hp"
+    -- Survive/retreat below 15% HP (only stay if target is an instant 1-hit kill right beside us!)
+    if myHp < CMM.RETREAT_HP_THRESHOLD and not (tAbs <= 220 and dist <= (bot:GetAttackRange() or 150) + 180) then
+        return false, 0, "below_15pct_hp_retreat"
     end
 
     -- Never 1v3 or 2v4 suicide unless finishing a guaranteed 1-hit kill
@@ -107,7 +250,7 @@ local function isWinnableEngagement(bot, target, nearAllies, nearEnemies, isLani
     if U.IsDisabled(target) then killScore = killScore + 25 end
 
     -- Commit if: numbers even/advantage OR lethal kill OR multi-hero teamfight (aCnt >= 2)
-    if aCnt >= eCnt or commit.isLethal or (aCnt >= 2 and eCnt >= 2 and myHp >= 0.34) then
+    if aCnt >= eCnt or commit.isLethal or (aCnt >= 2 and eCnt >= 2 and myHp >= CMM.RETREAT_HP_THRESHOLD) then
         return true, killScore, commit.isLethal and "lethal_kill" or "favorable_fight"
     end
     return false, killScore, "unfavorable_numbers"
@@ -120,7 +263,7 @@ end
 --
 --    Returns: desire (0..0.96), plan ({ mode="teamfight"|"attack", target, moveLoc, reason })
 --------------------------------------------------------------------------------
-function CMM.EvaluateAttackOrTeamfight(bot, isLaning)
+function CMM.EvaluateAttackOrTeamfight(bot, isLaning, posRole)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return 0.0, nil end
 
     local team  = bot:GetTeam()
@@ -154,6 +297,8 @@ function CMM.EvaluateAttackOrTeamfight(bot, isLaning)
             local okFight, score, why = isWinnableEngagement(bot, focusTarget, nearAllies, nearEnemies, isLaning)
             if okFight then
                 local isTeamfight = (eCnt >= 2 and aCnt >= 2) or (aCnt >= 3)
+                local modeKind = isTeamfight and "teamfight" or "attack"
+                local dynMod = CMM.GetDynamicDesireMod(bot, posRole, modeKind)
                 local desire
                 if isTeamfight then
                     -- Broadcast teamfight rally point so nearby teammates within 2400u collapse immediately!
@@ -164,14 +309,14 @@ function CMM.EvaluateAttackOrTeamfight(bot, isLaning)
                         enemies = eCnt,
                         expires = now + 3.5,
                     }
-                    desire = math.min(0.96, 0.89 + math.min(0.06, (score / 180) * 0.06))
+                    desire = math.max(0.84, math.min(0.96, 0.89 + math.min(0.05, (score / 180) * 0.05) + dynMod * 0.45))
                 else
                     -- Clean solo/small skirmish kill commit (beats Farm 0.74 & Push 0.82!)
-                    desire = math.min(0.93, 0.86 + math.min(0.06, (1.0 - U.GetHealthPct(focusTarget)) * 0.07))
+                    desire = math.max(0.82, math.min(0.94, 0.86 + math.min(0.05, (1.0 - U.GetHealthPct(focusTarget)) * 0.06) + dynMod * 0.45))
                 end
 
                 local plan = {
-                    mode      = isTeamfight and "teamfight" or "attack",
+                    mode      = modeKind,
                     target    = focusTarget,
                     moveLoc   = focusTarget:GetLocation(),
                     desire    = desire,
@@ -187,12 +332,14 @@ function CMM.EvaluateAttackOrTeamfight(bot, isLaning)
     -- B. TEAMFIGHT REINFORCEMENT: An active teamfight is happening within 2400u!
     --    Walk straight in to join teammates instead of farming a camp 1800u away while allies die 3v5!
     local rally = teamFightRally[team]
-    if (not isLaning) and rally and now <= rally.expires and myHp >= 0.45 then
+    if (not isLaning) and rally and now <= rally.expires and myHp >= 0.40 then
         local rLoc = (U.IsValidEnemy(rally.target) and rally.target:GetLocation()) or rally.loc
         if rLoc then
             local distR = U.Dist2D(bLoc, rLoc)
             if distR <= 2600 then
-                local desire = (distR <= 1600) and 0.91 or 0.87
+                local dynMod = CMM.GetDynamicDesireMod(bot, posRole, "teamfight")
+                local baseR = (distR <= 1600) and 0.90 or 0.87
+                local desire = math.max(0.84, math.min(0.95, baseR + dynMod * 0.35))
                 local plan = {
                     mode      = "teamfight",
                     target    = U.IsValidEnemy(rally.target) and rally.target or nil,
@@ -391,9 +538,11 @@ function CMM.EvaluateGank(bot, posRole)
         local eLoc = bestTarget:GetLocation()
         -- Cut off behind enemy toward enemy fountain (true flanking gank angle!)
         local interceptLoc = U.PointTowards(eLoc, enemyFountain, 360)
+        local dynMod = CMM.GetDynamicDesireMod(bot, posRole, "gank")
+        local gDesire = math.max(0.66, math.min(0.86, (isSmoked and 0.84 or 0.78) + dynMod * 0.55))
         return {
             active  = true,
-            desire  = isSmoked and 0.84 or 0.80,
+            desire  = gDesire,
             target  = bestTarget,
             moveLoc = interceptLoc,
             reason  = isSmoked and "smoke_gank_isolated" or "high_value_gank",
@@ -416,7 +565,7 @@ function CMM.EvaluateSupport(bot, posRole, isLaning)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return none end
     if posRole ~= 4 and posRole ~= 5 then return none end
     if isLaning then return none end -- Laning phase handled by lane positioning + laning_brain
-    if U.GetHealthPct(bot) < 0.35 then return none end
+    if U.GetHealthPct(bot) < 0.25 then return none end
 
     local team = bot:GetTeam()
     local bLoc = bot:GetLocation()
@@ -462,10 +611,12 @@ function CMM.EvaluateSupport(bot, posRole, isLaning)
 
     -- Stand 460u behind the core toward our fountain (safe from AoE initiation, in range for Grave/Glimmer/Hex!)
     local escortLoc = U.PointTowards(cLoc, fountain, 460)
-    local desire = (distToCore > 1400) and 0.76 or 0.72
+    local baseSup = (distToCore > 1400) and 0.75 or 0.71
     if bestCore.GetActiveMode and bestCore:GetActiveMode() == BOT_MODE_ATTACK then
-        desire = 0.82 -- Hustle to back up a fighting core!
+        baseSup = 0.81 -- Hustle to back up a fighting core!
     end
+    local dynMod = CMM.GetDynamicDesireMod(bot, posRole, "support")
+    local desire = math.max(0.65, math.min(0.85, baseSup + dynMod * 0.45))
 
     return {
         active  = true,

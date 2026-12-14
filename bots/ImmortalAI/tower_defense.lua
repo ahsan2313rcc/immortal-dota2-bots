@@ -17,8 +17,19 @@ local HMP = require(GetScriptDirectory() .. "/ImmortalAI/hero_macro_profiles")
 
 local TD = {}
 
+-- Exact escalating defense desire bonus by threatened structure tier:
+--   T1 (+0.00, okay to trade/give up if doomed), T2 (+0.05), T3/Rax (+0.15),
+--   T4 Base Twin Towers (+0.30), Ancient (+0.50)
+TD.TIER_DESIRE_BONUS = {
+    [1] = 0.00, -- Tier 1 outer tower
+    [2] = 0.05, -- Tier 2 tower
+    [3] = 0.15, -- Tier 3 high-ground tower & lane Barracks
+    [4] = 0.30, -- Tier 4 Base Twin Towers (TOWER_BASE_1 / TOWER_BASE_2)
+    [5] = 0.50, -- Ancient
+}
+
 local function getLaneStructures(team, lane)
-    if not GetTower then return nil, 4 end
+    if not GetTower then return nil, 5 end
     local ids
     if lane == LANE_TOP then
         ids = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 }
@@ -33,7 +44,7 @@ local function getLaneStructures(team, lane)
             return t, tier
         end
     end
-    -- Check lane barracks / ancient
+    -- Check lane barracks (High-Ground Tier 3 equivalent)
     if GetBarracks then
         local meleeRax = (lane == LANE_TOP and BARRACKS_TOP_MELEE)
             or (lane == LANE_MID and BARRACKS_MID_MELEE) or BARRACKS_BOT_MELEE
@@ -42,11 +53,18 @@ local function getLaneStructures(team, lane)
             return rax, 3
         end
     end
+    -- Check Tier 4 Base Twin Towers!
+    local t4a = TOWER_BASE_1 and GetTower(team, TOWER_BASE_1) or nil
+    if U.IsValidUnit(t4a) then return t4a, 4 end
+    local t4b = TOWER_BASE_2 and GetTower(team, TOWER_BASE_2) or nil
+    if U.IsValidUnit(t4b) then return t4b, 4 end
+
+    -- Ancient (Tier 5 -> +0.50!)
     local anc = GetAncient and GetAncient(team) or nil
     if U.IsValidUnit(anc) then
-        return anc, 4
+        return anc, 5
     end
-    return nil, 4
+    return nil, 5
 end
 
 local function countUnitsNear(unitList, loc, radius, realHeroesOnly)
@@ -64,10 +82,14 @@ local function countUnitsNear(unitList, loc, radius, realHeroesOnly)
 end
 
 --------------------------------------------------------------------------------
--- Public API: Evaluate Tower / High-Ground Defense Desire Adjustment
+-- Public API: Evaluate Tower / High-Ground / Base Defense Desire
+-- Escalates cleanly as deeper tiers are threatened & more towers are destroyed:
+--   T1 (+0.00) -> T2 (+0.05) -> T3/Rax (+0.15) -> T4 (+0.30) -> Ancient (+0.50)
+--   + destroyed-tower cumulative bonus (+0.015 per lost allied tower, max +0.12)
+--   + dynamic Role / Game Position / Net Worth / Time scaling!
 -- Returns: (adjustedDesire, overridePlan|nil)
 --------------------------------------------------------------------------------
-function TD.EvaluateDefense(bot, lane, baseDesire)
+function TD.EvaluateDefense(bot, lane, baseDesire, posRole)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then
         return baseDesire or 0, nil
     end
@@ -104,17 +126,35 @@ function TD.EvaluateDefense(bot, lane, baseDesire)
         end
     end
 
-    -- 2. ALL-HANDS HIGH-GROUND / BASE DEFENSE (Tier 3, Barracks, Ancient)
-    if tier >= 3 and (eNear >= 1 or cNear >= 4) then
-        local desire = (eNear >= 1) and 0.92 or 0.84
-        if tier == 4 and eNear >= 1 then desire = 0.98
-        elseif eNear >= 2 then desire = 0.95 end
+    -- Compute exact escalating threshold:
+    -- Base (0.62 hero / 0.56 wave) + Tier Bonus (T1:0, T2:+0.05, T3:+0.15, T4:+0.30, Ancient:+0.50)
+    -- + Lost-Towers Escalation (+0.01 per destroyed allied tower, capped at +0.11)
+    -- + Dynamic Role / Game Position / Net Worth / Time scaling!
+    local tierBonus = TD.TIER_DESIRE_BONUS[tier] or 0.0
+    local lostTowers = math.max(0, 11 - (st.allyTowers or 11))
+    local lostTowerBonus = math.min(0.11, lostTowers * 0.01)
 
-        -- Auto-TP ONLY when enemy HEROES are actively hitting Ancient (>=1) or T3/Rax (>=2),
-        -- we are genuinely far away (>=3200u), and fewer than 3 allies are already defending!
-        local urgentHeroSiege = (tier == 4 and eNear >= 1) or (tier == 3 and eNear >= 2)
+    local dynMod = 0.0
+    local okCMM, CMM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/combat_modes")
+    if okCMM and CMM and CMM.GetDynamicDesireMod then
+        dynMod = CMM.GetDynamicDesireMod(bot, posRole, "defend")
+    end
+
+    -- 2. ALL-HANDS HIGH-GROUND / BASE DEFENSE (Tier 3/Rax +0.15, Tier 4 +0.30, Ancient +0.50)
+    if tier >= 3 and (eNear >= 1 or cNear >= 4) then
+        local baseThreat = (eNear >= 1) and 0.64 or 0.58
+        if eNear >= 2 then baseThreat = baseThreat + 0.03 end
+        if tier == 3 and eNear >= 1 then baseThreat = baseThreat + 0.05 end -- HG defense urgency
+        local tierCap = (tier == 3 and 0.94) or (tier == 4 and 0.97) or 1.00
+        local desire = math.max(0.75, math.min(tierCap, baseThreat + tierBonus + lostTowerBonus + dynMod * 0.5))
+        if tier == 3 and eNear >= 1 then desire = math.max(desire, 0.90) end
+        if tier == 4 and eNear >= 1 then desire = math.max(desire, 0.96) end
+        if tier == 5 and eNear >= 1 then desire = 1.00 end
+
+        -- Auto-TP when enemy HEROES hit Ancient/T4 (>=1) or T3/Rax (>=2), far away (>=3200u), <3 defenders
+        local urgentHeroSiege = (tier >= 4 and eNear >= 1) or (tier == 3 and eNear >= 2)
         local tp = U.GetTPScroll(bot)
-        if urgentHeroSiege and tp and distToStruct >= 3200 and aNear < 3 and U.GetHealthPct(bot) >= 0.55 then
+        if urgentHeroSiege and tp and distToStruct >= 3200 and aNear < 3 and U.GetHealthPct(bot) >= 0.50 then
             local tpLoc = U.PointTowards(sLoc, U.GetTeamFountain(team), 320)
             return desire, {
                 kind   = "tp_defend",
@@ -137,9 +177,11 @@ function TD.EvaluateDefense(bot, lane, baseDesire)
         }
     end
 
-    -- 3. Active Tier 1 / Tier 2 defense boost so bots decisively defend BEFORE the tower falls!
-    if eNear >= 1 and distToStruct <= 3800 then
-        local defendDesire = (st.posture == "DOMINATING" or (aNear + 1) >= eNear) and 0.88 or 0.82
+    -- 3. Active Tier 1 (+0.00, "maybe okay") / Tier 2 (+0.05) defense with lost-tower & role/time/NW scaling!
+    if eNear >= 1 and distToStruct <= (tier == 2 and 4400 or 3800) then
+        local baseOuter = (st.posture == "DOMINATING" or (aNear + 1) >= eNear) and 0.64 or 0.60
+        local tierCap = (tier == 1) and 0.78 or 0.86
+        local defendDesire = math.max(0.55, math.min(tierCap, baseOuter + tierBonus + lostTowerBonus + dynMod * 0.5))
         return math.max(baseDesire or 0, defendDesire), {
             kind   = "tower_defend",
             struct = struct,

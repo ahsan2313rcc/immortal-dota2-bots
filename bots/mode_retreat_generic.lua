@@ -188,8 +188,9 @@ function GetDesireHelper()
         end
     end
 
-    if botHP < 0.3 and #nEnemyHeroes >= 2 and bot:WasRecentlyDamagedByAnyHero(1) then
-        return RemapValClamped(botHP, 0.5, 0, BOT_MODE_DESIRE_HIGH, BOT_MODE_DESIRE_ABSOLUTE)
+    -- Hard Survive / Retreat threshold: disengage decisively below 15% HP!
+    if botHP < 0.15 and (#nEnemyHeroes >= 1 or bot:WasRecentlyDamagedByAnyHero(2.0)) then
+        return RemapValClamped(botHP, 0.15, 0.0, 0.96, BOT_MODE_DESIRE_ABSOLUTE)
     end
     if X.LowChanceToRun() then
         return BOT_MODE_DESIRE_MODERATE
@@ -359,9 +360,9 @@ function GetDesireHelper()
         end
 
         if not bWeAreStronger and nEnemyNearbyCount > nAllyNearbyCount then nDesire = nDesire + 0.18 end
-        -- Stand & fight during active teamfights when healthy (>=38% HP) and not heavily outnumbered!
-        if bTeamFight and botHP >= 0.38 and nAllyNearbyCount + 1 >= nEnemyNearbyCount then
-            nDesire = nDesire - 0.22
+        -- Stand & fight down to 15% HP in even/favorable fights (don't bail prematurely at 30-50% HP!)
+        if botHP >= 0.15 and (bTeamFight or nAllyNearbyCount >= nEnemyNearbyCount) and nAllyNearbyCount + 1 >= nEnemyNearbyCount then
+            nDesire = math.min(nDesire - 0.28, 0.76)
         end
         if nAllyNearbyCount >= nEnemyNearbyCount or bWeAreStronger then
             if bot:HasModifier('modifier_oracle_false_promise_timer') and J.GetModifierTime(bot, 'modifier_oracle_false_promise_timer') > 2.0 and J.IsUnitNearby(bot, nAllyHeroes, 1200, 'npc_dota_hero_oracle', true) then
