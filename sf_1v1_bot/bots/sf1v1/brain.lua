@@ -107,11 +107,19 @@ function Brain.Think(bot)
     local blocked, blockTag = CB.Execute(bot)
     if blocked then return true, blockTag end
 
-    -- Step 8: Facing-First Shadowraze Combos, Adaptive CS-Denial Pump-Fakes & Feast of Souls!
-    local didRaze, razeTag = RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, EC.SwitchTreads, allyCreeps)
+    -- Step 8a: URGENT Lethal Kill / Salve-Cancel / Triple-Stack Shadowraze (beats CS!)
+    local didUrgentRaze, urgentRazeTag = RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, EC.SwitchTreads, allyCreeps, true)
+    if didUrgentRaze then return true, urgentRazeTag end
+
+    -- Step 8b: IMMEDIATE Last-Hit, Deny & Close-Range CS Contest (ALWAYS beats pump-fakes & non-lethal harass!)
+    local didCS, csTag = LM.ExecuteUrgentCSAndDeny(bot, enemy)
+    if didCS then return true, csTag end
+
+    -- Step 9: Full Shadowraze Combos, Double-Value CS+Hero Raze, Adaptive Pump-Fakes & Feast of Souls!
+    local didRaze, razeTag = RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, EC.SwitchTreads, allyCreeps, false)
     if didRaze then return true, razeTag end
 
-    -- Step 9: Frame-Exact Laning Micro (CS/Deny, S-Key Cancel, Aggro Pull, T1 Siege, High-Ground Tether)
+    -- Step 10: Aggro Pull, T1 Tower Siege, Free CS-Window Harass & Forward Lane Pressure!
     local didLane, laneTag = LM.Execute(bot, enemy)
     if didLane then return true, laneTag end
 

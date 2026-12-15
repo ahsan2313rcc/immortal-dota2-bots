@@ -248,10 +248,20 @@ local hittingAlly = newUnit({ name = "npc_dota_creep_goodguys_melee", team = TEA
 world.enemyCreeps = { mCreep }; world.allyCreeps = { hittingAlly }
 local okPrep, tagPrep = LM.Execute(sf, nil)
 assertTrue(okPrep and tagPrep == "lasthit_prep", "Starts S-key pre-swing windup right as creep enters kill window")
-world.time = 122.38 -- 76% of 0.50s attack point; mCreep still has 84 HP (> 64 dmg) -> cancel!
+world.time = 122.22 -- ~79% of scaled 0.279s attack point; mCreep still has ~84 HP (> 1.25x dmg) -> cancel prep swing!
 local okCan, tagCan = LM.Execute(sf, nil)
 assertTrue(okCan and tagCan == "s_key_attack_cancel_hold",
-    "Executes OpenAI S-key Action_ClearActions attack cancel when swing would land too early")
+    "Executes OpenAI S-key Action_ClearActions attack cancel when prep swing would land too early")
+
+-- Committed real lasthit swing is NEVER S-key canceled mid-windup!
+world.time = 123.0
+mCreep._hp = 56
+local okRealLH, tagRealLH = LM.Execute(sf, nil)
+world.time = 123.22
+mCreep._hp = 88 -- even if HP fluctuates slightly, a real lasthit swing finishes cleanly
+local _, tagNoCancel = LM.Execute(sf, nil)
+assertTrue(okRealLH and tagRealLH == "lasthit" and tagNoCancel ~= "s_key_attack_cancel_hold",
+    "Never S-key cancels a committed real lasthit swing mid-windup")
 
 -- Tower Aggro Shedding!
 local eT1 = newUnit({ name = "npc_dota_badguys_tower1_mid", team = TEAM_DIRE, isHero = false, hp = 1800, maxHp = 1800, loc = C.MID_T1[TEAM_DIRE], atkTarget = sf })
@@ -412,6 +422,39 @@ eSF._atkTarget = nil; eSF._loc = Vector(40, 120, 128) -- ~650u away while SF has
 local okLP2, tagLP2 = LM.Execute(sf, eSF)
 assertTrue(okLP2 and tagLP2 == "zone_pressure_step_forward",
     "Proactively steps forward to zone & pressure enemy SF off wave when ahead on souls/HP")
+
+-- 9. REGRESSION TESTS: Zero Random-Direction Razes + Contested CS/Deny & Fast Close-Range Step!
+Brain.ResetForTest()
+world.time = 350.0
+sf._loc = Vector(-420, -340, 128); sf._hp = 620; sf._mp = 300; sf._dmg = 64
+sf._facing = 58 -- 13 deg off 45 deg (within old sloppy 13-deg window, outside strict 7.5-deg!)
+local usedDirectMove = false
+sf.Action_MoveDirectly = function(s, loc) usedDirectMove = true; table.insert(s._actions, { kind = "move_direct", loc = loc }) end
+eSF._loc = Vector(-100, -20, 128); eSF._hp = 140; eSF._mods = {}
+local okTight, tagTight = RC.TryShadowrazeAndFrenzy(sf, eSF, {}, EC.SwitchTreads, {}, false)
+assertTrue(okTight and tagTight == "raze_turn_to_face_2" and usedDirectMove,
+    "Refuses 13-deg off-angle Raze and turns cleanly via Action_MoveDirectly (zero creep-pathing detours!)")
+
+-- Real committed lasthit NEVER gets canceled by S-key; close-range step activates on <230 HP creep!
+Brain.ResetForTest()
+world.time = 360.0
+sf._loc = Vector(-950, -850, 128); sf._hp = 620; sf._dmg = 64
+local contestedCreep = newUnit({ name = "npc_dota_creep_badguys_ranged", team = TEAM_DIRE, isHero = false, hp = 180, maxHp = 300, loc = Vector(-500, -420, 128) }) -- ~620u away
+world.enemyCreeps = { contestedCreep }; world.allyCreeps = {}; world.enemies = {}; world.towers = {}
+local okStepClose, tagStepClose = LM.ExecuteUrgentCSAndDeny(sf, nil)
+assertTrue(okStepClose and tagStepClose == "step_close_for_fast_cs_projectile",
+    "Steps closer (~275u) to contested <230 HP creep for faster projectile arrival")
+
+-- Immediate Deny beats non-lethal Pump-Fake in Brain.Think!
+Brain.ResetForTest()
+world.time = 370.0
+sf._loc = Vector(-420, -340, 128); sf._hp = 620; sf._mp = 150; sf._facing = 45; sf._dmg = 64
+eSF._loc = Vector(-100, -20, 128); eSF._hp = 580; eSF._mods = {}; eSF._curAb = nil
+local denyTarget = newUnit({ name = "npc_dota_creep_goodguys_ranged", team = TEAM_RADIANT, isHero = false, hp = 55, maxHp = 300, loc = Vector(-260, -180, 128) })
+world.enemies = { eSF }; world.enemyCreeps = {}; world.allyCreeps = { denyTarget }
+local okDenyFirst, tagDenyFirst = Brain.Think(sf)
+assertTrue(okDenyFirst and tagDenyFirst == "deny",
+    "Brain.Think secures immediate Ranged Creep Deny BEFORE doing non-lethal pump-fakes or harass")
 
 print(string.format("\n========================================"))
 print(string.format("OPENSF 1V1 RESULTS: %d passed, %d failed", passed, failed))

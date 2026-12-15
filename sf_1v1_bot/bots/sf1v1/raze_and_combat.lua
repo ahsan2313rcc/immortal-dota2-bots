@@ -249,8 +249,8 @@ function RC.TryAntiWhiffOrPumpFakeCancel(bot, enemy, enemyCreeps)
 
         local hitsEnemy = false
         if M.IsValidEnemy(enemy) then
-            local ePred = M.PredictLocation(enemy, remCast * 0.85) or enemy:GetLocation()
-            if M.Dist2D(ePred, razeCenter) <= C.RAZE_RADIUS + 10 then
+            local ePred = M.PredictLocation(enemy, remCast * 0.85, 90) or enemy:GetLocation()
+            if M.Dist2D(ePred, razeCenter) <= C.RAZE_RADIUS then
                 hitsEnemy = true
             end
         end
@@ -340,19 +340,24 @@ end
 
 --------------------------------------------------------------------------------
 -- 4. MULTI-RAZE KILL COMBO ENGINE + ADAPTIVE OPENAI PUMP-FAKING + FEAST OF SOULS
+--    urgentOnly = true  -> ONLY fires lethal kills, Salve cancels, or 2+ stack lethal bursts
+--                          (lets immediate CS/Deny win before non-urgent pump-fakes/harass!)
+--    urgentOnly = false -> full Razes, Double-Value CS+Hero, Multi-Raze chase & CS-denial pump-fakes
 --------------------------------------------------------------------------------
-function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyCreeps)
+function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyCreeps, urgentOnly)
     if not M.IsValid(bot) then return false, nil end
     local now  = M.Now()
     local bLoc = bot:GetLocation()
 
     -- A. Feast of Souls (Patch 7.36+ `nevermore_frenzy`): pop on lethal all-in or Raze-combo pressure!
-    local frenzy = M.GetReadyAbility(bot, "nevermore_frenzy")
-    if frenzy and M.IsValidEnemy(enemy) and M.GetSouls(bot) >= 8 then
-        local dE = M.UnitDist(bot, enemy)
-        if dE <= C.ATTACK_RANGE + 160 and (M.GetRazeStacks(enemy) >= 1 or M.HealthPct(enemy) < 0.65) then
-            bot:Action_UseAbility(frenzy)
-            return true, "feast_of_souls_allin"
+    if not urgentOnly then
+        local frenzy = M.GetReadyAbility(bot, "nevermore_frenzy")
+        if frenzy and M.IsValidEnemy(enemy) and M.GetSouls(bot) >= 8 then
+            local dE = M.UnitDist(bot, enemy)
+            if dE <= C.ATTACK_RANGE + 160 and (M.GetRazeStacks(enemy) >= 1 or M.HealthPct(enemy) < 0.65) then
+                bot:Action_UseAbility(frenzy)
+                return true, "feast_of_souls_allin"
+            end
         end
     end
 
@@ -365,7 +370,8 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
     if M.IsValidEnemy(enemy) and not (enemy.IsInvulnerable and enemy:IsInvulnerable())
         and not (enemy.IsMagicImmune and enemy:IsMagicImmune()) then
         local eLoc   = enemy:GetLocation()
-        local ePred  = M.PredictLocation(enemy, C.RAZE_CAST_POINT * 0.78) or eLoc
+        -- Tight conservative lead (0.28s, clamped <= 115u) so enemy jukes NEVER throw Raze sideways!
+        local ePred  = M.PredictLocation(enemy, 0.28, 115) or eLoc
         local distE  = M.Dist2D(bLoc, ePred)
         local rDmg   = M.EstimateRazeDamage(bot, enemy, 0)
         local comboDmg = M.EstimateMultiRazeDamage(bot, enemy, readyCnt) + M.EstimateAutoDamage(bot, enemy) * 1.4
@@ -387,7 +393,7 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
 
         -- Check if enemy SF is actively stepping up to last-hit ONE of OUR low-HP creeps!
         local enemyContestingOurCreep = false
-        if allyCreeps then
+        if (not urgentOnly) and allyCreeps then
             for ai = 1, #allyCreeps do
                 local ac = allyCreeps[ai]
                 if M.IsValid(ac) and (ac:GetHealth() or 9999) <= 155 and M.Dist2D(eLoc, ac:GetLocation()) <= 560 then
@@ -397,7 +403,7 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
             end
         end
 
-        local matches = bestRazeIndicesForDist(distE, 20)
+        local matches = bestRazeIndicesForDist(distE, 25)
 
         for mi = 1, #matches do
             local idx = matches[mi]
@@ -421,7 +427,7 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
                 local score = 0
                 local reason = "raze_harass"
                 local centerOff = math.abs(distE - C.RAZE_DIST[idx])
-                local centerBonus = math.max(0, 20 - centerOff * 0.1) -- prefer dead-center Raze!
+                local centerBonus = math.max(0, 20 - centerOff * 0.1)
 
                 if eHp <= rDmg then
                     score = 320 + centerBonus; reason = "raze_lethal_kill"
@@ -431,29 +437,28 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
                     score = 230 + creepKills * 30 + centerBonus; reason = "raze_triple_stack_burst"
                 elseif lethalCombo and readyCnt >= 2 then
                     score = 215 + creepKills * 25 + centerBonus; reason = "raze_lethal_combo_chain"
-                elseif stacks == 1 then
-                    score = 175 + creepKills * 35 + centerBonus; reason = "raze_double_stack_escalate"
-                elseif creepKills >= 1 then
-                    score = 160 + (rangedKill and 45 or 20) + creepKills * 25 + centerBonus
-                    reason = "raze_double_value_cs_and_hero"
-                elseif enemyContestingOurCreep and state.enemyDisrespectCount >= 1 and M.ManaPct(bot) >= 0.35 then
-                    -- Enemy disrespected our previous CS-denial pump-fake -> PUNISH WITH REAL RAZE!
-                    score = 148 + centerBonus; reason = "raze_punish_disrespect_on_cs"
-                elseif M.ManaPct(bot) >= 0.48 and centerOff <= 165 then
-                    score = 102 + centerBonus; reason = "raze_sweetspot_harass"
-                end
+                elseif (not urgentOnly) then
+                    if stacks == 1 then
+                        score = 175 + creepKills * 35 + centerBonus; reason = "raze_double_stack_escalate"
+                    elseif creepKills >= 1 then
+                        score = 160 + (rangedKill and 45 or 20) + creepKills * 25 + centerBonus
+                        reason = "raze_double_value_cs_and_hero"
+                    elseif enemyContestingOurCreep and state.enemyDisrespectCount >= 1 and M.ManaPct(bot) >= 0.35 then
+                        score = 148 + centerBonus; reason = "raze_punish_disrespect_on_cs"
+                    elseif M.ManaPct(bot) >= 0.48 and centerOff <= 155 then
+                        score = 102 + centerBonus; reason = "raze_sweetspot_harass"
+                    end
 
-                -- ADAPTIVE OPENAI PUMP-FAKE (when no high-priority REAL Raze fired!):
-                -- 1) CS-Denial Pump-Fake: enemy stepping up to CS our low-HP creep!
-                -- 2) High-Ground / Mid-Lane Zoning Pump-Fake: keeps enemy terrified of stepping up!
-                local fakeCd = enemyContestingOurCreep and 2.4 or 3.6
-                if score == 0 and state.enemyDisrespectCount == 0
-                    and (now - state.lastPumpFakeAt) >= fakeCd
-                    and M.ManaPct(bot) >= 0.25 and distE >= 220 and distE <= 900 then
-                    if enemyContestingOurCreep then
-                        score = 88; reason = "raze_cs_denial_pump_fake"; isFake = true
-                    elseif idx == 2 or idx == 3 then
-                        score = 68; reason = "raze_zoning_pump_fake"; isFake = true
+                    -- ADAPTIVE OPENAI PUMP-FAKE (ONLY when NO immediate CS/Deny is waiting!)
+                    local fakeCd = enemyContestingOurCreep and 2.6 or 4.0
+                    if score == 0 and state.enemyDisrespectCount == 0
+                        and (now - state.lastPumpFakeAt) >= fakeCd
+                        and M.ManaPct(bot) >= 0.25 and distE >= 220 and distE <= 880 then
+                        if enemyContestingOurCreep then
+                            score = 88; reason = "raze_cs_denial_pump_fake"; isFake = true
+                        elseif idx == 2 or idx == 3 then
+                            score = 68; reason = "raze_zoning_pump_fake"; isFake = true
+                        end
                     end
                 end
 
@@ -467,15 +472,12 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
         end
 
         -- 4A-2. ACTIVE MULTI-RAZE CHASE / GAP-CLOSE BETWEEN RAZES (C -> Step -> X -> Step -> Z!)
-        -- If NO ready Raze currently covers `distE`, BUT we have a lethal combo OR active Raze stack
-        -- OR enemy is Salving just outside Far Raze reach -> STEP IMMEDIATELY into the next Raze!
-        if bestScore < 130 and myHp >= 0.32 and (not isInsideEnemyTower(bot, eLoc) or eHp <= rDmg) then
+        if (not urgentOnly) and bestScore < 130 and myHp >= 0.32 and (not isInsideEnemyTower(bot, eLoc) or eHp <= rDmg) then
             local wantComboChase = (stacks >= 1 and readyCnt >= 1 and effMp >= 80)
                 or (lethalCombo and readyCnt >= 2)
                 or (isSalving and razes[3] ~= nil and distE <= 1080)
 
             if wantComboChase and distE <= 1080 then
-                -- Find the nearest ready Raze distance (e.g. X=450 or Z=200 or C=700) to step into!
                 local targetRazeDist, minDelta = nil, 99999
                 for idx = 1, 3 do
                     if razes[idx] then
@@ -484,7 +486,6 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
                     end
                 end
                 if targetRazeDist then
-                    -- Weave 1 instant auto-attack if enemy is in attack range and our attack is ready!
                     local lastAtk = (bot.GetLastAttackTime and bot:GetLastAttackTime()) or 0
                     local spa = (bot.GetSecondsPerAttack and bot:GetSecondsPerAttack()) or 0.95
                     if distE <= C.ATTACK_RANGE and (now - lastAtk) >= spa * 0.92 and not isSalving then
@@ -492,7 +493,6 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
                         return true, "raze_combo_weave_auto"
                     end
 
-                    -- Close into dead-center of the next ready Raze!
                     local stepLoc
                     if distE > targetRazeDist then
                         stepLoc = M.PointTowards(bLoc, ePred, math.min(260, distE - targetRazeDist + 60))
@@ -507,8 +507,8 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
         end
     end
 
-    -- 4B. Pure Wave-Clear / Ranged-Creep Secure Raze (only if no higher hero Raze & mana healthy!)
-    if bestScore < 130 and enemyCreeps and #enemyCreeps >= 1 and M.ManaPct(bot) >= 0.38 then
+    -- 4B. Pure Wave-Clear / Ranged-Creep Secure Raze (only when not urgentOnly & mana healthy!)
+    if (not urgentOnly) and bestScore < 130 and enemyCreeps and #enemyCreeps >= 1 and M.ManaPct(bot) >= 0.40 then
         for i = 1, #enemyCreeps do
             local c = enemyCreeps[i]
             if M.IsValid(c) then
@@ -516,7 +516,7 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
                 local distC = M.Dist2D(bLoc, cLoc)
                 local cRazeDmg = M.EstimateRazeDamage(bot, c, 0)
                 if (c:GetHealth() or 9999) <= cRazeDmg then
-                    local matches = bestRazeIndicesForDist(distC, 22)
+                    local matches = bestRazeIndicesForDist(distC, 25)
                     for mi = 1, #matches do
                         local idx = matches[mi]
                         if razes[idx] then
@@ -535,7 +535,7 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
                             end
                             local sc = 0
                             if kills >= 2 then sc = 128 + kills * 20
-                            elseif rangedKill and distC > 480 then sc = 118 end
+                            elseif rangedKill and distC > 460 then sc = 118 end
                             if sc > bestScore then
                                 bestScore  = sc
                                 bestIdx    = idx
@@ -554,16 +554,30 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
         return false, nil
     end
 
-    -- TURN-BEFORE-CAST DISCIPLINE: Never fire Raze while facing sideways!
-    if not M.IsFacingPoint(bot, bestAimLoc, 13.0) then
-        local turnStep = M.PointTowards(bLoc, bestAimLoc, 45)
-        bot:Action_MoveToLocation(turnStep)
+    -- STRICT TURN-BEFORE-CAST DISCIPLINE (ZERO RANDOM-DIRECTION RAZES!):
+    -- Uses Valve's native Action_MoveDirectly (ignores creep pathfinding detours!)
+    -- and strict 7.5-degree native IsFacingLocation alignment before firing!
+    if not M.IsFacingPoint(bot, bestAimLoc, 7.5) then
+        local turnStep = M.PointTowards(bLoc, bestAimLoc, 75)
+        if bot.Action_MoveDirectly then
+            bot:Action_MoveDirectly(turnStep)
+        else
+            bot:Action_MoveToLocation(turnStep)
+        end
         return true, "raze_turn_to_face_" .. tostring(bestIdx)
     end
 
-    -- Switch Power Treads to INT before casting REAL Raze!
-    if (not isFake) and treadSwitchFn then
-        treadSwitchFn(bot, "int")
+    -- Final safety sanity check: verify projected Raze circle STRICTLY covers bestAimLoc (true 250u radius)!
+    local myFacing = (bot.GetFacing and bot:GetFacing()) or M.DesiredFacingDeg(bLoc, bestAimLoc)
+    local willHit = RC.IsInsideRaze(bLoc, myFacing, bestIdx, bestAimLoc, 0)
+    if not willHit then
+        local turnStep = M.PointTowards(bLoc, bestAimLoc, 75)
+        if bot.Action_MoveDirectly then
+            bot:Action_MoveDirectly(turnStep)
+        else
+            bot:Action_MoveToLocation(turnStep)
+        end
+        return true, "raze_turn_to_face_" .. tostring(bestIdx)
     end
 
     state.activeRazeIdx     = bestIdx
@@ -571,7 +585,6 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
     state.activeRazeTarget  = enemy
     state.isIntentionalFake = isFake
     if isFake then
-        -- Varied realistic cancel timing (0.25s..0.34s) so enemy can't tell fake from real!
         state.fakeCancelAt = 0.25 + ((math.floor(now * 10) % 4) * 0.03)
         state.fakeEnemyStartLoc = M.IsValidEnemy(enemy) and enemy:GetLocation() or nil
     else
@@ -582,6 +595,7 @@ function RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, treadSwitchFn, allyC
         end
     end
 
+    -- Atomic cast (NEVER overwrite with a conflicting same-tick Action_UseAbility(treads)!)
     bot:Action_UseAbility(razes[bestIdx])
     return true, bestReason
 end

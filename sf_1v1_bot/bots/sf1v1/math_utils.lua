@@ -77,9 +77,16 @@ end
 
 function M.IsFacingPoint(bot, targetLoc, toleranceDeg)
     if not M.IsValid(bot) or not targetLoc then return false end
+    local tol = toleranceDeg or 8.0
+    -- Prefer Valve's exact C++ IsFacingLocation check when available (immune to angle-wrap mismatches!)
+    if bot.IsFacingLocation then
+        if not bot:IsFacingLocation(targetLoc, tol) then
+            return false
+        end
+    end
     local f = (bot.GetFacing and bot:GetFacing()) or 0
     local want = M.DesiredFacingDeg(bot:GetLocation(), targetLoc)
-    return M.AngleDiffDeg(f, want) <= (toleranceDeg or 14.0)
+    return M.AngleDiffDeg(f, want) <= tol
 end
 
 function M.HealthPct(u)
@@ -100,7 +107,7 @@ function M.GetModifierStacks(u, modName)
     if not M.IsValid(u) or not modName then return 0 end
     if u.GetModifierByName and u.GetModifierStackCount then
         local idx = u:GetModifierByName(modName)
-        if idx and idx >= 0 then
+        if type(idx) == "number" and idx >= 0 then
             return u:GetModifierStackCount(idx) or 0
         end
     end
@@ -114,7 +121,7 @@ function M.GetModifierRemaining(u, modName)
     if not M.IsValid(u) or not modName then return 0 end
     if u.GetModifierByName and u.GetModifierRemainingDuration then
         local idx = u:GetModifierByName(modName)
-        if idx and idx >= 0 then
+        if type(idx) == "number" and idx >= 0 then
             return u:GetModifierRemainingDuration(idx) or 0
         end
     end
@@ -148,7 +155,7 @@ function M.UpdateAndGetVelocity(unit)
         local rawVy = (loc.y - prev.y) / dt
         -- Clamp implausible teleport spikes
         local spd = math.sqrt(rawVx * rawVx + rawVy * rawVy)
-        if spd > 650 then rawVx, rawVy = 0, 0 end
+        if spd > 600 then rawVx, rawVy = 0, 0 end
         local vx = prev.vx * 0.45 + rawVx * 0.55
         local vy = prev.vy * 0.45 + rawVy * 0.55
         velTrack[key] = { x = loc.x, y = loc.y, t = now, vx = vx, vy = vy }
@@ -158,14 +165,22 @@ function M.UpdateAndGetVelocity(unit)
     return 0, 0
 end
 
-function M.PredictLocation(unit, leadSeconds)
+function M.PredictLocation(unit, leadSeconds, maxLeadDist)
     if not M.IsValid(unit) then return nil end
     local loc = unit:GetLocation()
     if (leadSeconds or 0) <= 0 then return loc end
     if unit.IsRooted and unit:IsRooted() then return loc end
     if unit.IsStunned and unit:IsStunned() then return loc end
     local vx, vy = M.UpdateAndGetVelocity(unit)
-    return Vector(loc.x + vx * leadSeconds, loc.y + vy * leadSeconds, loc.z or 128)
+    local dx = vx * leadSeconds
+    local dy = vy * leadSeconds
+    local cap = maxLeadDist or 125
+    local d = math.sqrt(dx * dx + dy * dy)
+    if d > cap and d > 0 then
+        dx = dx * (cap / d)
+        dy = dy * (cap / d)
+    end
+    return Vector(loc.x + dx, loc.y + dy, loc.z or 128)
 end
 
 -- Exact Dota 2 physical damage multiplier from armor: 1 - (0.06 * A) / (1 + 0.06 * |A|)
@@ -180,10 +195,8 @@ function M.EstimateAutoDamage(attacker, target)
     if not M.IsValid(attacker) or not M.IsValid(target) then return 40 end
     local raw = (attacker.GetAttackDamage and attacker:GetAttackDamage()) or 48
     local armor = (target.GetArmor and target:GetArmor()) or 2
-    -- Note: Presence of the Dark Lord aura is already applied in target:GetArmor() in live Dota!
     local dmg = raw * M.ArmorMultiplier(armor)
-    -- Heroes deal 100% to lane creeps; slight safety margin (-1.5) avoids leaving 1 HP creeps!
-    return math.max(1, dmg - 1.5)
+    return math.max(1, dmg - 1.0)
 end
 
 -- Exact SF Shadowraze post-resistance magic damage onto a target (accounting for stacking debuff!)
@@ -197,7 +210,6 @@ function M.EstimateRazeDamage(sf, target, extraStacks)
     local stacks = M.GetRazeStacks(target) + (extraStacks or 0)
     local raw = base + perStack * stacks
     local mres = (target.GetMagicResist and target:GetMagicResist()) or (target:IsHero() and 0.25 or 0.0)
-    -- Account for Infused Raindrops if enemy somehow has it (TI7 mode)
     local block = 0
     if target:IsHero() and target.FindItemSlot and target:FindItemSlot("item_infused_raindrop") >= 0 then
         local sl = target:FindItemSlot("item_infused_raindrop")
@@ -218,14 +230,18 @@ function M.EstimateMultiRazeDamage(sf, target, count)
     return total
 end
 
--- Effective attack point (seconds from swing start until projectile launches)
+-- Effective attack point scaled accurately by attack speed (SF BAT = 1.7s, base AP = 0.50s)
 function M.GetEffectiveAttackPoint(unit)
     if not M.IsValid(unit) then return C.BASE_ATTACK_POINT end
-    if unit.GetAttackPoint then
-        local ap = unit:GetAttackPoint()
-        if ap and ap > 0.05 then return ap end
+    local baseAp = (unit.GetAttackPoint and unit:GetAttackPoint()) or C.BASE_ATTACK_POINT
+    if baseAp <= 0.05 then baseAp = C.BASE_ATTACK_POINT end
+    if unit.GetSecondsPerAttack then
+        local spa = unit:GetSecondsPerAttack()
+        if spa and spa > 0.15 and spa < 1.65 then
+            return math.max(0.14, baseAp * (spa / 1.70))
+        end
     end
-    return C.BASE_ATTACK_POINT
+    return baseAp
 end
 
 -- Exact time (seconds) until our auto-attack projectile hits `target`
