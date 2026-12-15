@@ -8,42 +8,46 @@ local M = require(GetScriptDirectory() .. "/sf1v1/math_utils")
 
 local EC = {}
 
--- Strict 1v1 SF Item Progression (NO Bottle, NO Raindrops, NO Soul Ring when STRICT_1V1_RULES=true!)
+-- Pro 1v1 SF Strict Item Progression (NO Bottle, NO Raindrops, NO Soul Ring when STRICT_1V1_RULES=true!)
+-- Max Lv1 damage (+10 dmg!) -> Stick -> 2x Wraith Band -> Boots -> Wand -> Power Treads -> Blight Stone
+-- -> Dragon Lance (+150 range dominance!) -> Eul's (Requiem one-shot) -> Blink -> BKB!
 local CORE_BUILD_STRICT = {
-    -- Starting 600g (maximum lvl-1 damage + 2x clutch Faerie Fire + Tango!)
+    -- Starting 590g: 2x Slippers (+6 Agi) + Circlet (+2 all) + Faerie (+2 dmg / +85 HP) + Tango!
     "item_faerie_fire",
-    "item_faerie_fire",
-    "item_branches",
-    "item_branches",
     "item_slippers",
+    "item_slippers",
+    "item_circlet",
     "item_tango",
-    -- Early 1v1 stat & Raze-war snowball: Magic Stick/Wand + 2x Wraith Band + Boots
+    -- Early 1v1 snowball: Magic Stick (charges from Raze wars!) -> Wraith Band #1 -> Wraith Band #2
     "item_magic_stick",
+    "item_recipe_wraith_band",
     "item_circlet",
     "item_recipe_wraith_band",
+    -- Boots of Speed (mandatory for Raze dodging + Triple-Raze chase!)
     "item_boots",
-    "item_magic_wand",
-    "item_slippers",
-    "item_circlet",
-    "item_recipe_wraith_band",
-    -- Power Treads (for INT/STR/AGI tread-switching!)
+    -- Finish Magic Wand cleanly using recipe (frees slots, 20 max charges!)
+    "item_branches",
+    "item_branches",
+    "item_recipe_magic_wand",
+    -- Power Treads (INT/STR/AGI tread-switching!)
     "item_gloves",
     "item_boots_of_elves",
-    -- Minus-armor tower & hero melt
+    -- Blight Stone (-2 armor melts enemy SF & Mid T1 tower!)
     "item_blight_stone",
+    -- Dragon Lance (+150 attack range = uncontested harass & safe T1 tower chip!)
+    "item_boots_of_elves",
+    "item_boots_of_elves",
+    "item_ogre_axe",
     -- Eul's Scepter (100-to-0 Requiem one-shot + dodge enemy Razes/Requiem!)
-    "item_staff_of_wizardry",
-    "item_void_stone",
     "item_wind_lace",
+    "item_void_stone",
+    "item_staff_of_wizardry",
     "item_recipe_cyclone",
-    -- Blink Dagger (instant Eul's-Requiem catch!)
+    -- Blink Dagger (instant Blink -> Eul's -> Requiem!)
     "item_blink",
-    -- Dragon Lance (range dominance) + BKB
+    -- Black King Bar (unstoppable late-1v1 manfight!)
     "item_ogre_axe",
-    "item_boots_of_elves",
-    "item_boots_of_elves",
     "item_mithril_hammer",
-    "item_ogre_axe",
     "item_recipe_black_king_bar",
 }
 
@@ -53,6 +57,7 @@ local state = {
     lastPurchaseAt    = -99,
     lastSalveBuyAt    = -99,
     lastMangoBuyAt    = -99,
+    lastFaerieBuyAt   = -99,
     lastTreadSwitchAt = -99,
     treadMode         = "agi", -- "str"=0, "int"=1, "agi"=2 in Dota 2 Power Treads stat enum!
 }
@@ -64,6 +69,7 @@ function EC.ResetForTest()
         lastPurchaseAt    = -99,
         lastSalveBuyAt    = -99,
         lastMangoBuyAt    = -99,
+        lastFaerieBuyAt   = -99,
         lastTreadSwitchAt = -99,
         treadMode         = "agi",
     }
@@ -79,6 +85,15 @@ local function countItemOwned(bot, itemName)
         end
     end
     return cnt
+end
+
+local function countFreeMainSlots(bot)
+    if not M.IsValid(bot) or not bot.GetItemInSlot then return 0 end
+    local free = 0
+    for sl = 0, 5 do
+        if bot:GetItemInSlot(sl) == nil then free = free + 1 end
+    end
+    return free
 end
 
 --------------------------------------------------------------------------------
@@ -112,7 +127,7 @@ function EC.LevelUpAbilities(bot)
 end
 
 --------------------------------------------------------------------------------
--- 2. Dynamic 1v1 SF Item Purchasing (Relentless Salve & Mango Ferrying + Core Build!)
+-- 2. Dynamic 1v1 SF Item Purchasing (Relentless Salve, Mango & Faerie Ferrying + Core Build!)
 --    Strictly obeys C.STRICT_1V1_RULES (never buys Bottle, Raindrops, or Soul Ring!)
 --------------------------------------------------------------------------------
 function EC.PurchaseThink(bot)
@@ -123,25 +138,33 @@ function EC.PurchaseThink(bot)
 
     local gold = (bot.GetGold and bot:GetGold()) or 0
 
-    -- A. Dynamic Reactive Consumables (after initial 600g starting items are bought!)
-    if state.buildIdx > 6 and now > 15 then
+    -- A. Relentless OpenAI-Style Regen & Burst Consumables (after initial 590g starting items!)
+    if state.buildIdx > 5 and now > 15 then
         local hpPct = M.HealthPct(bot)
         local mpPct = M.ManaPct(bot)
 
-        -- Buy Healing Salve (110g) immediately if below 68% HP & no Salve owned/stashed!
-        if hpPct < 0.68 and countItemOwned(bot, "item_flask") == 0
-            and (now - state.lastSalveBuyAt) >= 12.0 and gold >= 110 then
+        -- 1. Healing Salve (110g): ALWAYS have a Salve ready when below 75% HP!
+        if hpPct < 0.75 and countItemOwned(bot, "item_flask") == 0
+            and (now - state.lastSalveBuyAt) >= 10.0 and gold >= 110 then
             bot:ActionImmediate_PurchaseItem("item_flask")
             state.lastSalveBuyAt = now
             return true, "buy_reactive_salve"
         end
 
-        -- Buy Enchanted Mango (65g) for instant lethal Raze mana if <45% MP & <2 Mangoes owned!
-        if mpPct < 0.45 and countItemOwned(bot, "item_enchanted_mango") < 2
-            and (now - state.lastMangoBuyAt) >= 14.0 and gold >= 65 then
+        -- 2. Enchanted Mango (65g): ALWAYS keep 1-2 Mangoes ready for instant lethal Triple-Raze mana!
+        if mpPct < 0.58 and countItemOwned(bot, "item_enchanted_mango") < 2
+            and (now - state.lastMangoBuyAt) >= 11.0 and gold >= 65 then
             bot:ActionImmediate_PurchaseItem("item_enchanted_mango")
             state.lastMangoBuyAt = now
             return true, "buy_reactive_mango"
+        end
+
+        -- 3. Early Replacement Faerie Fire (65g): if we burned our starting Faerie Fire before 5:00 & have a slot!
+        if now < 300 and countItemOwned(bot, "item_faerie_fire") == 0 and countFreeMainSlots(bot) >= 1
+            and (now - state.lastFaerieBuyAt) >= 45.0 and gold >= 180 then
+            bot:ActionImmediate_PurchaseItem("item_faerie_fire")
+            state.lastFaerieBuyAt = now
+            return true, "buy_extra_faerie_fire"
         end
     end
 

@@ -58,6 +58,7 @@ function Brain.Think(bot)
     local hpPct = M.HealthPct(bot)
     local mpPct = M.ManaPct(bot)
     local enemyCreeps = bot:GetNearbyLaneCreeps(1300, true) or {}
+    local allyCreeps  = bot:GetNearbyLaneCreeps(1300, false) or {}
 
     -- Step 1: Respect active Healing Salve (NEVER walk into enemy Far Raze range while Salving!)
     if bot.HasModifier and bot:HasModifier("modifier_flask_healing") and hpPct < 0.88 then
@@ -106,8 +107,8 @@ function Brain.Think(bot)
     local blocked, blockTag = CB.Execute(bot)
     if blocked then return true, blockTag end
 
-    -- Step 8: Facing-First Shadowraze Mastery & Feast of Souls!
-    local didRaze, razeTag = RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, EC.SwitchTreads)
+    -- Step 8: Facing-First Shadowraze Combos, Adaptive CS-Denial Pump-Fakes & Feast of Souls!
+    local didRaze, razeTag = RC.TryShadowrazeAndFrenzy(bot, enemy, enemyCreeps, EC.SwitchTreads, allyCreeps)
     if didRaze then return true, razeTag end
 
     -- Step 9: Frame-Exact Laning Micro (CS/Deny, S-Key Cancel, Aggro Pull, T1 Siege, High-Ground Tether)

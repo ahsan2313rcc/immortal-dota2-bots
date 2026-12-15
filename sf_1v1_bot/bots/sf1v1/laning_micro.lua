@@ -343,59 +343,82 @@ function LM.Execute(bot, enemy)
     local pulled, pullTag = LM.TryCreepAggroPull(bot, enemy, enemyCreeps, allyCreeps, enemyT1)
     if pulled then return true, pullTag end
 
+    local myHpPct = M.HealthPct(bot)
+    local enemySouls = M.IsValidEnemy(enemy) and M.GetSouls(enemy) or 0
+    local enemyHpPct = M.IsValidEnemy(enemy) and M.HealthPct(enemy) or 1.0
+    local myLvl = (bot.GetLevel and bot:GetLevel()) or 1
+    local eLvl  = (M.IsValidEnemy(enemy) and enemy.GetLevel and enemy:GetLevel()) or myLvl
+    local hasLaneAdvantage = M.IsValidEnemy(enemy) and myHpPct >= 0.40 and (
+        (souls >= enemySouls + 3)
+        or (myHpPct >= enemyHpPct + 0.15)
+        or (myLvl > eLvl)
+        or (M.GetRazeStacks(enemy) >= 1)
+    )
+
     -- PRIORITY 6: Chip Enemy Mid T1 Tower (WIN CONDITION: destroying T1 wins the 1v1!)
     if M.IsValid(enemyT1) and (not enemyT1.IsInvulnerable or not enemyT1:IsInvulnerable()) then
         local creepsTanking = countAllyCreepsUnderTower(allyCreeps, enemyT1)
         local distT1 = M.UnitDist(bot, enemyT1)
         local safeToSiege = creepsTanking >= 2
-            and (not M.IsValidEnemy(enemy) or M.UnitDist(bot, enemy) > 850 or M.HealthPct(enemy) < 0.35)
-        if safeToSiege and distT1 <= atkRange + 350 and M.HealthPct(bot) >= 0.40 then
+            and (not M.IsValidEnemy(enemy) or M.UnitDist(bot, enemy) > 680 or enemyHpPct < 0.40 or hasLaneAdvantage)
+        if safeToSiege and distT1 <= atkRange + 360 and myHpPct >= 0.38 then
             bot:Action_AttackUnit(enemyT1, true)
             return true, "siege_enemy_t1_win_condition"
         end
     end
 
-    -- PRIORITY 7: Aggro-Safe Hero Harass & Orb-Walking (when no CS is imminent!)
-    if M.IsValidEnemy(enemy) and M.HealthPct(bot) >= 0.30 then
+    -- PRIORITY 7: Relentless Lane Pressure, CS-Window Punishment & Aggressive Orb-Walking!
+    if M.IsValidEnemy(enemy) and myHpPct >= 0.28 then
         local dE = M.UnitDist(bot, enemy)
         local eLoc = enemy:GetLocation()
         local enemyUnderTower = isInsideEnemyTower(bot, eLoc, enemyT1) and countAllyCreepsUnderTower(allyCreeps, enemyT1) < 2
-        -- Check if harassing would draw 3+ enemy creeps onto us
         local closeEnemyCreeps = 0
         for i = 1, #enemyCreeps do
             if M.IsValid(enemyCreeps[i]) and M.Dist2D(bLoc, enemyCreeps[i]:GetLocation()) <= C.AGGRO_RADIUS then
                 closeEnemyCreeps = closeEnemyCreeps + 1
             end
         end
-        local safeAggro = (closeEnemyCreeps <= 1) or ((now - state.lastAggroPullAt) < C.AGGRO_COOLDOWN) or (souls >= 14)
 
-        if (not enemyUnderTower) and safeAggro and dE <= atkRange + 80 then
-            -- Orb-walk backswing step: keep clean 460-500u range or step forward when enemy has Raze stacks!
-            local lastAtk = (bot.GetLastAttackTime and bot:GetLastAttackTime()) or 0
-            local ap = M.GetEffectiveAttackPoint(bot)
-            local spa = (bot.GetSecondsPerAttack and bot:GetSecondsPerAttack()) or 0.95
-            local since = now - lastAtk
-            if lastAtk > 0 and since > ap + 0.03 and since < spa * 0.80 then
-                local rStacks = M.GetRazeStacks(enemy)
-                if rStacks >= 1 and M.HealthPct(bot) >= 0.45 and dE > 360 then
-                    -- Step forward to keep enemy inside Medium/Near Raze kill zone!
-                    bot:Action_MoveToLocation(M.PointTowards(bLoc, eLoc, 140))
-                    return true, "orbwalk_press_raze_stacks"
-                elseif dE < 420 then
-                    -- Micro-step back toward our high ground to avoid return hit / Near Raze!
-                    bot:Action_MoveToLocation(M.PointTowards(bLoc, C.HIGH_GROUND_ANCHOR[team], 150))
-                    return true, "orbwalk_kite_highground"
+        -- Detect free CS-window punish: enemy SF is swinging at a creep (cannot trade back!)
+        local eAtkTgt = enemy.GetAttackTarget and enemy:GetAttackTarget() or nil
+        local enemySwingingAtCreep = (eAtkTgt ~= nil and eAtkTgt ~= bot)
+        local safeAggro = (closeEnemyCreeps <= 1)
+            or ((now - state.lastAggroPullAt) < C.AGGRO_COOLDOWN)
+            or (souls >= 12)
+            or (enemySwingingAtCreep and closeEnemyCreeps <= 2)
+            or (hasLaneAdvantage and closeEnemyCreeps <= 2)
+
+        if (not enemyUnderTower) and safeAggro then
+            if dE <= atkRange + 90 then
+                -- Orb-walk backswing step: press forward when dominating/stacked, kite back if enemy closer!
+                local lastAtk = (bot.GetLastAttackTime and bot:GetLastAttackTime()) or 0
+                local ap = M.GetEffectiveAttackPoint(bot)
+                local spa = (bot.GetSecondsPerAttack and bot:GetSecondsPerAttack()) or 0.95
+                local since = now - lastAtk
+                if lastAtk > 0 and since > ap + 0.03 and since < spa * 0.80 then
+                    local rStacks = M.GetRazeStacks(enemy)
+                    if (rStacks >= 1 or hasLaneAdvantage) and myHpPct >= 0.42 and dE > 340 then
+                        bot:Action_MoveToLocation(M.PointTowards(bLoc, eLoc, 155))
+                        return true, "orbwalk_press_advantage"
+                    elseif dE < 410 and not hasLaneAdvantage then
+                        bot:Action_MoveToLocation(M.PointTowards(bLoc, C.HIGH_GROUND_ANCHOR[team], 150))
+                        return true, "orbwalk_kite_highground"
+                    end
                 end
+                bot:Action_AttackUnit(enemy, false)
+                return true, enemySwingingAtCreep and "harass_punish_enemy_cs" or "harass_enemy_sf"
+            elseif hasLaneAdvantage and dE <= atkRange + 240 and myHpPct >= 0.48 then
+                -- Proactively step up to zone & bully enemy SF off the wave when we have Soul/HP/Level lead!
+                bot:Action_MoveToLocation(M.PointTowards(bLoc, eLoc, 180))
+                return true, "zone_pressure_step_forward"
             end
-            bot:Action_AttackUnit(enemy, false)
-            return true, "harass_enemy_sf"
         end
     end
 
-    -- PRIORITY 8: Optimal Mid-Lane Positioning (Hold High Ground & Creep-Wave Tether — NEVER wander!)
+    -- PRIORITY 8: Optimal Mid-Lane Positioning (Aggressive Forward Stance when Ahead, High Ground Tether otherwise!)
     local anchorLoc = C.HIGH_GROUND_ANCHOR[team]
+    local tetherDist = hasLaneAdvantage and 300 or 420
     if #enemyCreeps > 0 then
-        -- Find front-most enemy creep and tether 440u behind it toward OUR high ground!
         local closestC, bestD = nil, 99999
         for i = 1, #enemyCreeps do
             if M.IsValid(enemyCreeps[i]) then
@@ -404,15 +427,13 @@ function LM.Execute(bot, enemy)
             end
         end
         if closestC then
-            local tether = M.PointTowards(closestC:GetLocation(), C.MID_T1[team], 440)
-            -- Don't stand inside enemy tower if no creeps tanking
+            local tether = M.PointTowards(closestC:GetLocation(), C.MID_T1[team], tetherDist)
             if isInsideEnemyTower(bot, tether, enemyT1) and countAllyCreepsUnderTower(allyCreeps, enemyT1) < 2 then
-                tether = M.PointTowards(enemyT1:GetLocation(), C.MID_T1[team], 900)
+                tether = M.PointTowards(enemyT1:GetLocation(), C.MID_T1[team], 890)
             end
             anchorLoc = tether
         end
     elseif #allyCreeps > 0 then
-        -- Escort our pushing wave safely 320u behind our lead creep
         local leadA, bestD = nil, 99999
         for i = 1, #allyCreeps do
             if M.IsValid(allyCreeps[i]) then
@@ -421,20 +442,20 @@ function LM.Execute(bot, enemy)
             end
         end
         if leadA then
-            anchorLoc = M.PointTowards(leadA:GetLocation(), C.MID_T1[team], 320)
+            anchorLoc = M.PointTowards(leadA:GetLocation(), C.MID_T1[team], hasLaneAdvantage and 240 or 320)
         end
     end
 
     -- If enemy SF has a deadly Raze stack on US, back off slightly outside Med/Far Raze range!
-    if M.IsValidEnemy(enemy) and M.GetRazeStacks(bot) >= 2 and M.HealthPct(bot) < 0.65 then
+    if M.IsValidEnemy(enemy) and M.GetRazeStacks(bot) >= 2 and myHpPct < 0.65 then
         local safeBack = M.PointTowards(enemy:GetLocation(), C.MID_T1[team], 980)
         bot:Action_MoveToLocation(safeBack)
         return true, "respect_enemy_raze_stacks"
     end
 
-    if M.Dist2D(bLoc, anchorLoc) > 65 then
+    if M.Dist2D(bLoc, anchorLoc) > 60 then
         bot:Action_MoveToLocation(anchorLoc)
-        return true, "mid_lane_tether"
+        return true, hasLaneAdvantage and "mid_lane_forward_pressure" or "mid_lane_tether"
     end
 
     return false, nil

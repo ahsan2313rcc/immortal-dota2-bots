@@ -66,9 +66,10 @@ C.BLOCK_START = {
 -- Stop blocking before pulling creeps under our own T1 tower!
 C.BLOCK_STOP_DIST_TO_T1 = 220
 
--- Optimal 1v1 SF Skill Order (Levels 1..16)
--- Lv1 Necromastery (souls/damage), Lv2 Raze, Lv3 Raze, Lv4 Necromastery, Lv5 Raze,
--- Lv6 Requiem, Lv7 Raze (max!), Lv8 Necromastery, Lv9 Feast of Souls / Necromastery, etc.
+-- Optimal 1v1 SF Skill & Talent Order (Levels 1..18)
+-- Lv1 Necromastery (or Raze if innate), Lv2-3 Raze, Lv4 Necromastery/Dark Lord, Lv5 Raze (Lv3!),
+-- Lv6 Requiem, Lv7 Max Raze, Lv8-9 Presence of the Dark Lord (melts enemy SF & Mid T1!),
+-- Lv10 Talent (+Raze stack dmg / AS), Lv11 Feast of Souls, Lv12 Requiem, Lv15 Talent (Presence affects buildings!)
 C.SKILL_ORDER = {
     "nevermore_necromastery",
     "nevermore_shadowraze1",
@@ -77,14 +78,16 @@ C.SKILL_ORDER = {
     "nevermore_shadowraze1",
     "nevermore_requiem",
     "nevermore_shadowraze1",
-    "nevermore_necromastery",
-    "nevermore_necromastery",
-    "nevermore_frenzy",
     "nevermore_dark_lord",
+    "nevermore_necromastery",
+    "special_bonus_unique_nevermore_3",
+    "nevermore_frenzy",
     "nevermore_requiem",
     "nevermore_dark_lord",
     "nevermore_dark_lord",
+    "special_bonus_unique_nevermore_1",
     "nevermore_dark_lord",
+    "nevermore_necromastery",
     "nevermore_requiem",
 }
 

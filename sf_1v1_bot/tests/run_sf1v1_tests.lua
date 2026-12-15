@@ -349,6 +349,70 @@ local okRet, tagRet = Brain.Think(sf)
 assertTrue(okRet and (tagRet == "step_back_for_safe_salve" or tagRet == "critical_15pct_survive_retreat"),
     "Disengages safely below 15% HP / steps outside 1020u Far Raze range to Salve instead of feeding")
 
+-- 8. UPGRADED BUILD, ADAPTIVE PUMP-FAKE -> REAL PUNISH, MULTI-RAZE CHASE & LANE PRESSURE
+Brain.ResetForTest()
+world.time = 260.0
+sf._hp = 620; sf._maxHp = 620; sf._mp = 150; sf._maxMp = 400 -- 37.5% MP (triggers CS-denial pump-fake!)
+sf._loc = Vector(-420, -340, 128); sf._facing = 45; sf._curAb = nil
+eSF._loc = Vector(-100, -20, 128); eSF._hp = 580; eSF._maxHp = 620; eSF._mods = {} -- 452u away!
+local lowAllyRanged = newUnit({ name = "npc_dota_creep_goodguys_ranged", team = TEAM_RADIANT, isHero = false, hp = 110, maxHp = 300, loc = Vector(-200, -120, 128) })
+sf._abilities = {
+    newAbility({ name = "nevermore_shadowraze1", level = 3, ready = true }),
+    newAbility({ name = "nevermore_shadowraze2", level = 3, ready = true }),
+    newAbility({ name = "nevermore_shadowraze3", level = 3, ready = true }),
+    newAbility({ name = "nevermore_necromastery", level = 2, ready = true }),
+    newAbility({ name = "nevermore_requiem", level = 1, ready = true }),
+}
+sf._items = {}
+local okPF1, tagPF1 = RC.TryShadowrazeAndFrenzy(sf, eSF, {}, EC.SwitchTreads, { lowAllyRanged })
+assertTrue(okPF1 and tagPF1 == "raze_cs_denial_pump_fake",
+    "Fires CS-denial pump-fake Raze when enemy SF steps up to last-hit our low-HP ranged creep")
+
+-- Advance 0.36s while enemy stands still (disrespects fake!) -> cancels fake and learns disrespect!
+world.time = 260.38
+local okPFc, tagPFc = RC.TryAntiWhiffOrPumpFakeCancel(sf, eSF, {})
+assertTrue(okPFc and tagPFc == "raze_pump_fake_cancel",
+    "Cancels CS-denial pump-fake cleanly inside 0.25-0.34s window")
+
+-- Next tick: because enemy disrespected the fake, SF punishes with a REAL Raze!
+world.time = 260.50
+local okPun, tagPun = RC.TryShadowrazeAndFrenzy(sf, eSF, {}, EC.SwitchTreads, { lowAllyRanged })
+assertTrue(okPun and tagPun == "raze_punish_disrespect_on_cs",
+    "Adapts mix-up: punishes enemy who disrespected pump-fake with a REAL Raze")
+
+-- Multi-Raze Chase Combo + Mid-Combo Mango!
+Brain.ResetForTest()
+world.time = 300.0
+sf._loc = Vector(-420, -340, 128); sf._hp = 620; sf._mp = 45 -- low mana!
+local mangoIt = newAbility({ name = "item_enchanted_mango", level = 1, ready = true })
+sf._items = { [0] = mangoIt }
+eSF._loc = Vector(-100, -20, 128); eSF._hp = 420; eSF._mods = { modifier_nevermore_shadowraze_debuff = { stacks = 1 } }
+local okMg, tagMg = RC.TryShadowrazeAndFrenzy(sf, eSF, {}, EC.SwitchTreads, {})
+assertTrue(okMg and tagMg == "raze_combo_mango_mana",
+    "Auto-pops Enchanted Mango mid-combo when short on mana with enemy Raze-stacked")
+
+sf._mp = 300; sf._items = {}
+sf._loc = Vector(-920, -840, 128)
+eSF._loc = Vector(-230, -150, 128) -- ~975u away in open river (just outside Far Raze reach!) with 1 Raze stack!
+local okCh, tagCh = RC.TryShadowrazeAndFrenzy(sf, eSF, {}, EC.SwitchTreads, {})
+assertTrue(okCh and tagCh == "raze_combo_step_in",
+    "Actively chases / steps into next Raze distance to chain Multi-Raze combo on stacked enemy")
+
+-- Relentless Lane Pressuring: Free CS-window punish + Forward Zoning Step!
+Brain.ResetForTest()
+world.time = 320.0
+sf._loc = Vector(-420, -340, 128); sf._hp = 620; sf._mods = { modifier_nevermore_necromastery = { stacks = 14 } }
+eSF._loc = Vector(-120, -40, 128); eSF._hp = 500; eSF._mods = {}; eSF._atkTarget = lowAllyRanged
+world.enemyCreeps = {}; world.allyCreeps = {}; world.towers = {}
+local okLP1, tagLP1 = LM.Execute(sf, eSF)
+assertTrue(okLP1 and tagLP1 == "harass_punish_enemy_cs",
+    "Immediately punishes enemy SF with free harass while they swing at a creep")
+
+eSF._atkTarget = nil; eSF._loc = Vector(40, 120, 128) -- ~650u away while SF has +14 soul lead!
+local okLP2, tagLP2 = LM.Execute(sf, eSF)
+assertTrue(okLP2 and tagLP2 == "zone_pressure_step_forward",
+    "Proactively steps forward to zone & pressure enemy SF off wave when ahead on souls/HP")
+
 print(string.format("\n========================================"))
 print(string.format("OPENSF 1V1 RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))
