@@ -3,13 +3,27 @@
 -- Run with: luajit sf_1v1_bot/tests/run_sf1v1_tests.lua
 --------------------------------------------------------------------------------
 
--- Minimal Valve Dota 2 Bot API Mock for Standalone 1v1 SF Simulation
+-- Minimal Valve Dota 2 Bot API Mock for Standalone 1v1 & 5v5 SF Simulation
 TEAM_RADIANT = 2
 TEAM_DIRE    = 3
+LANE_TOP     = 1
 LANE_MID     = 2
+LANE_BOT     = 3
+TOWER_TOP_1  = 0
+TOWER_TOP_2  = 1
 TOWER_MID_1  = 4
+TOWER_MID_2  = 5
+TOWER_MID_3  = 6
+TOWER_BOT_1  = 8
+TOWER_BOT_2  = 9
 BOT_MODE_NONE = 0
-UNIT_LIST_ENEMY_HEROES = 2
+UNIT_LIST_ALLIED_HEROES = 1
+UNIT_LIST_ENEMY_HEROES  = 2
+UNIT_LIST_ALLIED_WARDS  = 7
+UNIT_LIST_ENEMY_WARDS   = 8
+RUNE_POWERUP_1 = 0
+RUNE_POWERUP_2 = 1
+RUNE_STATUS_AVAILABLE = 1
 COURIER_STATE_IDLE = 0
 COURIER_STATE_AT_BASE = 1
 COURIER_STATE_MOVING = 2
@@ -26,24 +40,40 @@ local world = {
     time = 0,
     team = TEAM_RADIANT,
     bot = nil,
+    playersPerTeam = 1, -- 1 = standard 1v1, 5 = 5v5 multi-hero!
     enemies = {},
+    allies = {},
     allyCreeps = {},
     enemyCreeps = {},
+    neutrals = {},
+    allyWards = {},
+    enemyWards = {},
     towers = {},
     courier = nil,
     selectedHeroes = {},
+    runeStatus = {},
 }
 
 function DotaTime() return world.time end
 function GameTime() return world.time end
 function GetTeam() return world.team end
 function GetBot() return world.bot end
-function GetTeamPlayers(t) return { 0, 1 } end
-function IsPlayerBot(id) return id == 0 end
+function GetTeamPlayers(t)
+    if world.playersPerTeam == 1 then
+        return (t == TEAM_RADIANT) and { 0 } or { 1 }
+    end
+    return (t == TEAM_RADIANT) and { 0, 1, 2, 3, 4 } or { 5, 6, 7, 8, 9 }
+end
+function IsPlayerBot(id) return true end
 function SelectHero(id, name) world.selectedHeroes[id] = name end
 function GetTower(team, id) return world.towers[team] and world.towers[team][id] or nil end
+function GetRuneStatus(id) return world.runeStatus[id] or 0 end
+function GetItemStockCount(name) return 1 end
 function GetUnitList(kind)
     if kind == UNIT_LIST_ENEMY_HEROES then return world.enemies end
+    if kind == UNIT_LIST_ALLIED_HEROES then return world.allies end
+    if kind == UNIT_LIST_ALLIED_WARDS then return world.allyWards end
+    if kind == UNIT_LIST_ENEMY_WARDS then return world.enemyWards end
     return {}
 end
 function GetItemCost(name)
@@ -51,8 +81,11 @@ function GetItemCost(name)
         item_faerie_fire = 65, item_branches = 50, item_slippers = 140, item_tango = 90,
         item_magic_stick = 200, item_circlet = 155, item_recipe_wraith_band = 210,
         item_boots = 500, item_flask = 110, item_enchanted_mango = 65,
+        item_ward_observer = 0, item_ward_sentry = 50, item_dust = 80,
+        item_tpscroll = 100, item_bottle = 675, item_ogre_axe = 1000,
+        item_blink = 2250, item_mystic_staff = 2800,
     }
-    return costs[name] or 200
+    return costs[name] or 500
 end
 function GetCourier(i) return world.courier end
 function GetCourierState(c) return c._cState or COURIER_STATE_AT_BASE end
@@ -85,12 +118,16 @@ local function newUnit(opts)
         _lvl  = opts.level or 5, _gold = opts.gold or 600,
         _abPts = opts.abPts or 0, _stashVal = opts.stashVal or 0,
         _isHero = (opts.isHero ~= false), _alive = true,
+        _silenced = opts.silenced or false, _rooted = opts.rooted or false,
+        _invis = opts.invis or false, _bkb = opts.bkb or false,
+        _channeling = opts.channeling or false,
         _abilities = opts.abilities or {}, _items = opts.items or {},
         _mods = opts.mods or {}, _curAb = opts.curAb,
         _atkTarget = opts.atkTarget, _projs = opts.projs or {},
-        _actions = {}, _purchases = {}, _courierCmds = {}, _leveled = {},
+        _actions = {}, _purchases = {}, _sold = {}, _courierCmds = {}, _leveled = {},
         _lastAtkTime = opts.lastAtkTime or 0, _vel = opts.vel or Vector(0, 0, 0),
         _cState = opts.cState or COURIER_STATE_AT_BASE,
+        _pid = opts.pid,
     }
     function u:GetUnitName() return self._name end
     function u:GetTeam() return self._team end
@@ -114,7 +151,7 @@ local function newUnit(opts)
     function u:GetAttacksPerSecond() return 1.05 end
     function u:GetLastAttackTime() return self._lastAtkTime end
     function u:GetVelocity() return self._vel end
-    function u:GetPlayerID() return self._team == TEAM_RADIANT and 0 or 1 end
+    function u:GetPlayerID() return self._pid or (self._team == TEAM_RADIANT and 0 or 1) end
     function u:IsHero() return self._isHero end
     function u:IsTower() return string.find(self._name, "tower") ~= nil end
     function u:IsAlive() return self._alive end
@@ -123,9 +160,12 @@ local function newUnit(opts)
     function u:IsIllusion() return false end
     function u:IsStunned() return false end
     function u:IsHexed() return false end
+    function u:IsSilenced() return self._silenced end
+    function u:IsRooted() return self._rooted end
+    function u:IsInvisible() return self._invis end
     function u:IsInvulnerable() return false end
-    function u:IsMagicImmune() return false end
-    function u:IsChanneling() return false end
+    function u:IsMagicImmune() return self._bkb end
+    function u:IsChanneling() return self._channeling end
     function u:GetAttackTarget() return self._atkTarget end
     function u:GetCurrentActiveAbility() return self._curAb end
     function u:GetIncomingTrackingProjectiles() return self._projs end
@@ -161,17 +201,24 @@ local function newUnit(opts)
         local n = self._modIdxList and self._modIdxList[idx]
         return (n and self._mods[n] and self._mods[n].rem) or 0
     end
-    function u:GetNearbyHeroes(r, isEnemy) return isEnemy and world.enemies or { self } end
+    function u:GetNearbyHeroes(r, isEnemy) return isEnemy and world.enemies or world.allies end
     function u:GetNearbyLaneCreeps(r, isEnemy) return isEnemy and world.enemyCreeps or world.allyCreeps end
+    function u:GetNearbyNeutralCreeps(r) return world.neutrals end
     function u:GetNearbyTrees(r) return { 1 } end
     function u:Action_MoveToLocation(loc) table.insert(self._actions, { kind = "move", loc = loc }) end
+    function u:Action_MoveDirectly(loc) table.insert(self._actions, { kind = "move_direct", loc = loc }) end
     function u:Action_AttackUnit(tgt) table.insert(self._actions, { kind = "attack", tgt = tgt }) end
     function u:Action_UseAbility(ab) table.insert(self._actions, { kind = "cast", ab = ab._name }) end
     function u:Action_UseAbilityOnEntity(ab, t) table.insert(self._actions, { kind = "cast_entity", ab = ab._name, tgt = t }) end
     function u:Action_UseAbilityOnLocation(ab, l) table.insert(self._actions, { kind = "cast_loc", ab = ab._name, loc = l }) end
     function u:Action_UseAbilityOnTree(ab, t) table.insert(self._actions, { kind = "cast_tree", ab = ab._name }) end
+    function u:Action_PickUpRune(rid) table.insert(self._actions, { kind = "rune", id = rid }) end
     function u:Action_ClearActions() table.insert(self._actions, { kind = "clear" }) end
     function u:ActionImmediate_PurchaseItem(n) table.insert(self._purchases, n); self._gold = self._gold - GetItemCost(n) end
+    function u:ActionImmediate_SellItem(it)
+        table.insert(self._sold, it._name)
+        for sl, v in pairs(self._items) do if v == it then self._items[sl] = nil; break end end
+    end
     function u:ActionImmediate_LevelAbility(n) table.insert(self._leveled, n); self._abPts = self._abPts - 1 end
     function u:ActionImmediate_Courier(c, cmd) table.insert(self._courierCmds, cmd) end
     return u
@@ -456,7 +503,214 @@ local okDenyFirst, tagDenyFirst = Brain.Think(sf)
 assertTrue(okDenyFirst and tagDenyFirst == "deny",
     "Brain.Think secures immediate Ranged Creep Deny BEFORE doing non-lethal pump-fakes or harass")
 
+local W  = require("sf_1v1_bot/bots/sf1v1/warding")
+local IC = require("sf_1v1_bot/bots/sf1v1/item_combos")
+local MH = require("sf_1v1_bot/bots/sf1v1/multi_hero")
+
+-- 10. WARDING, DEWARDING & ANTI-INVIS VISION (1v1 + 5v5)
+Brain.ResetForTest()
+world.playersPerTeam = 1
+world.time = 30.0
+world.enemies = {}; world.allyWards = {}; world.enemyWards = {}
+sf._loc = Vector(-150, -50, 128); sf._hp = 620; sf._items = { [0] = newAbility({ name = "item_ward_observer", level = 1, ready = true }) }
+local okW1, tagW1 = W.Execute(sf, {}, false)
+assertTrue(okW1 and tagW1 == "ward_1v1_mid_uphill",
+    "Places 1v1 mid high-ground uphill Observer Ward for unobstructed uphill vision & Razes")
+
+-- Visible enemy ward dewarding!
+local enWard = newUnit({ name = "npc_dota_observer_wards", team = TEAM_DIRE, isHero = false, hp = 100, loc = Vector(-300, -200, 128) })
+world.enemyWards = { enWard }
+local okDW, tagDW = W.Execute(sf, {}, true)
+assertTrue(okDW and tagDW == "deward_enemy_ward",
+    "Immediately attacks visible enemy Observer/Sentry ward to deward for gold & vision denial")
+world.enemyWards = {}
+
+-- 5v5 Late/Mid Roshan Ward placement + Anti-Invis Dust reveal!
+Brain.ResetForTest()
+world.playersPerTeam = 5
+world.time = 900.0
+sf._loc = Vector(-1650, 1300, 128)
+sf._items = { [0] = newAbility({ name = "item_ward_observer", level = 1, ready = true }) }
+local okWRosh, tagWRosh = W.Execute(sf, {}, true)
+assertTrue(okWRosh and tagWRosh == "ward_5v5_roshan",
+    "Places 5v5 Roshan vision Observer Ward in mid/late game")
+
+local riki = newUnit({ name = "npc_dota_hero_riki", team = TEAM_DIRE, pid = 5, hp = 400, maxHp = 900, invis = true, loc = Vector(-1400, 1200, 128) })
+sf._items = { [0] = newAbility({ name = "item_dust", level = 1, ready = true }) }
+local okDust, tagDust = W.TryRevealInvisEnemies(sf, { riki })
+assertTrue(okDust and tagDust == "use_dust_anti_invis",
+    "Pops Dust of Appearance immediately against nearby stealthed invis enemy")
+
+-- 11. DEEP LATE-GAME ITEM COMBOS & DEFENSIVE ACTIVES
+Brain.ResetForTest()
+world.playersPerTeam = 5
+world.time = 1500.0
+sf._loc = Vector(0, 0, 128); sf._hp = 1600; sf._maxHp = 2200; sf._mp = 1100; sf._maxMp = 1200
+sf._mods = { modifier_nevermore_necromastery = { stacks = 20 } }
+sf._abilities = {
+    newAbility({ name = "nevermore_shadowraze1", level = 4, ready = true }),
+    newAbility({ name = "nevermore_shadowraze2", level = 4, ready = true }),
+    newAbility({ name = "nevermore_shadowraze3", level = 4, ready = true }),
+    newAbility({ name = "nevermore_frenzy",      level = 1, ready = true }),
+    newAbility({ name = "nevermore_requiem",     level = 3, ready = true }),
+}
+
+-- A. Manta Style instant silence dispel
+sf._silenced = true
+sf._items = { [0] = newAbility({ name = "item_manta", level = 1, ready = true }) }
+local okManta, tagManta = IC.ExecuteDefensiveActives(sf, { riki }, {})
+assertTrue(okManta and tagManta == "manta_defensive_dispel",
+    "Pops Manta Style immediately to dispel silence/root debuffs")
+sf._silenced = false
+
+-- B. Satanic clutch full-HP turnaround below 50% HP
+sf._hp = 900
+riki._loc = Vector(350, 0, 128); riki._invis = false
+sf._items = { [0] = newAbility({ name = "item_satanic", level = 1, ready = true }) }
+local okSat, tagSat = IC.ExecuteDefensiveActives(sf, { riki }, {})
+assertTrue(okSat and tagSat == "satanic_unholy_rage_turn",
+    "Triggers Satanic Unholy Rage below 50% HP during active right-click fight")
+
+-- C. Hurricane Pike push-out vs melee diver (Ursa) + 4-shot rapid follow-up
+local ursa = newUnit({ name = "npc_dota_hero_ursa", team = TEAM_DIRE, pid = 6, hp = 1500, maxHp = 1800, loc = Vector(220, 0, 128) })
+sf._hp = 1300
+sf._items = { [0] = newAbility({ name = "item_hurricane_pike", level = 1, ready = true }) }
+local okPike, tagPike = IC.ExecuteDefensiveActives(sf, { ursa }, {})
+assertTrue(okPike and tagPike == "hurricane_pike_kite_push",
+    "Pushes melee gap-closer (Ursa) away with Hurricane Pike")
+ursa._loc = Vector(950, 0, 128) -- pushed out to 950u!
+sf._items = {}
+local okPikeShot, tagPikeShot = IC.ExecuteOffensiveCombos(sf, { ursa }, {}, EC.SwitchTreads)
+assertTrue(okPikeShot and tagPikeShot == "hurricane_pike_rapid_shots",
+    "Immediately fires unlimited-range Hurricane Pike rapid follow-up shots on pushed target")
+
+-- D. Blink -> BKB -> Multi-Hero Requiem Cluster Bomb (2+ clustered enemies!)
+IC.ResetForTest()
+sf._hp = 1900; sf._mp = 1000
+local e1 = newUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 5, hp = 1100, maxHp = 1400, loc = Vector(700, 100, 128) })
+local e2 = newUnit({ name = "npc_dota_hero_lion", team = TEAM_DIRE, pid = 6, hp = 950,  maxHp = 1100, loc = Vector(820, 140, 128) })
+sf._items = {
+    [0] = newAbility({ name = "item_blink", level = 1, ready = true }),
+    [1] = newAbility({ name = "item_black_king_bar", level = 1, ready = true }),
+}
+local okC1, tagC1 = IC.ExecuteOffensiveCombos(sf, { e1, e2 }, {}, EC.SwitchTreads)
+assertTrue(okC1 and tagC1 == "bkb_prep_blink_requiem_cluster",
+    "Pops BKB first before Blinking into 2+ enemy cluster for Requiem")
+sf._bkb = true; sf._items[1] = nil
+local okC2, tagC2 = IC.ExecuteOffensiveCombos(sf, { e1, e2 }, {}, EC.SwitchTreads)
+assertTrue(okC2 and tagC2 == "blink_into_requiem_pocket",
+    "Blinks directly into optimal 2+ enemy cluster center on next tick")
+sf._loc = Vector(760, 120, 128); sf._items[0] = nil
+local okC3, tagC3 = IC.ExecuteOffensiveCombos(sf, { e1, e2 }, {}, EC.SwitchTreads)
+assertTrue(okC3 and tagC3 == "blink_bkb_requiem_unleash",
+    "Unleashes Requiem of Souls immediately after landing Blink in enemy cluster")
+sf._bkb = false
+
+-- E. Arcane Blink + Wind Waker shortened Requiem timing + Hex + Abyssal vs BKB + Refresher!
+IC.ResetForTest()
+sf._loc = Vector(700, 100, 128)
+sf._mods = { modifier_nevermore_necromastery = { stacks = 20 }, modifier_item_arcane_blink_buff = { stacks = 1, rem = 4.0 } }
+e1._mods = { modifier_wind_waker = { stacks = 1, rem = 0.98 } } -- <= 0.92 + 0.09s Arcane Blink timing!
+sf._items = {}
+local okArc, tagArc = IC.ExecuteOffensiveCombos(sf, { e1 }, {}, EC.SwitchTreads)
+assertTrue(okArc and tagArc == "euls_requiem_frame_perfect_cast",
+    "Adapts Wind Waker -> Requiem timing for Arcane Blink shortened cast point")
+
+e1._mods = {}; sf._mods = { modifier_nevermore_necromastery = { stacks = 20 } }
+e1._loc = Vector(1100, 100, 128)
+sf._items = { [0] = newAbility({ name = "item_sheepstick", level = 1, ready = true }) }
+local okHex, tagHex = IC.ExecuteOffensiveCombos(sf, { e1 }, {}, EC.SwitchTreads)
+assertTrue(okHex and tagHex == "hex_instant_lockdown",
+    "Executes instant zero-cast-point Scythe of Vyse Hex lockdown")
+
+local bkbCarry = newUnit({ name = "npc_dota_hero_sven", team = TEAM_DIRE, pid = 7, hp = 1200, maxHp = 2200, bkb = true, loc = Vector(820, 100, 128) })
+sf._items = { [0] = newAbility({ name = "item_abyssal_blade", level = 1, ready = true }) }
+local okAby, tagAby = IC.ExecuteOffensiveCombos(sf, { bkbCarry }, {}, EC.SwitchTreads)
+assertTrue(okAby and tagAby == "abyssal_lockdown_stun",
+    "Uses BKB-piercing Abyssal Blade to lock down magic-immune enemy carry")
+
+-- Silver Edge Break on Bristleback!
+local bb = newUnit({ name = "npc_dota_hero_bristleback", team = TEAM_DIRE, pid = 8, hp = 2400, maxHp = 2800, loc = Vector(1050, 100, 128) })
+sf._mods = { modifier_nevermore_necromastery = { stacks = 20 }, modifier_item_silver_edge_windwalk = { stacks = 1, rem = 8.0 } }
+sf._items = { [0] = newAbility({ name = "item_silver_edge", level = 1, ready = true }) }
+local okSE, tagSE = IC.ExecuteOffensiveCombos(sf, { bb }, {}, EC.SwitchTreads)
+assertTrue(okSE and tagSE == "silver_edge_break_passive",
+    "Breaks passive tank (Bristleback) out of Silver Edge stealth")
+sf._mods = { modifier_nevermore_necromastery = { stacks = 20 } }
+
+-- Refresher Orb Double-Requiem Reset!
+sf._abilities[5]._ready = false -- Requiem on cooldown!
+sf._items = { [0] = newAbility({ name = "item_refresher", level = 1, ready = true }) }
+sf._mp = 850
+local okRef, tagRef = IC.ExecuteOffensiveCombos(sf, { e1, e2 }, {}, EC.SwitchTreads)
+assertTrue(okRef and tagRef == "refresher_double_requiem_reset",
+    "Pops Refresher Orb in multi-hero teamfight to reset Requiem + BKB")
+sf._abilities[5]._ready = true
+
+-- 12. 5v5 MULTI-HERO TEAMFIGHT, HERO SELECTION, STACKING, RUNES & DEFENSIVE TP
+world.playersPerTeam = 5
+world.selectedHeroes = {}
+dofile("sf_1v1_bot/bots/hero_selection.lua")
+Think()
+local lanes5 = UpdateLaneAssignments()
+assertTrue(world.selectedHeroes[0] == "npc_dota_hero_nevermore" and world.selectedHeroes[1] ~= "npc_dota_hero_nevermore" and lanes5[0] == LANE_MID,
+    "5v5 hero_selection picks SF for Mid and complementary teammates for other 4 slots")
+
+-- Multi-Hero 2x Shadowraze!
+Brain.ResetForTest()
+sf._loc = Vector(0, 0, 128); sf._facing = 0; sf._hp = 1800; sf._mp = 700
+e1._loc = Vector(440, 20, 128); e2._loc = Vector(470, -30, 128)
+local okMR, tagMR = MH.TryMultiTargetRaze(sf, { e1, e2 })
+assertTrue(okMR and tagMR == "5v5_multi_hero_raze_2x",
+    "Fires 2x multi-hero Shadowraze when 2+ enemies overlap Raze AoE")
+
+-- Outnumbered 1v3 Retreat!
+local e3 = newUnit({ name = "npc_dota_hero_axe", team = TEAM_DIRE, pid = 9, hp = 2000, maxHp = 2000, loc = Vector(300, 100, 128) })
+sf._hp = 1000; sf._items = { [0] = newAbility({ name = "item_blink", level = 1, ready = true }) }
+local okOut, tagOut = MH.TryOutnumberedRetreat(sf, { e1, e2, e3 }, {})
+assertTrue(okOut and tagOut == "5v5_blink_outnumbered_escape",
+    "Uses Blink escape when outnumbered 1v3 without allied backup")
+
+-- 5v5 Jungle :54 Camp Stacking!
+Brain.ResetForTest()
+world.time = 354.0 -- 5:54 exact stack window!
+sf._loc = Vector(-1850, -2550, 128); sf._hp = 1400; sf._mp = 500; sf._items = {}
+local neut = newUnit({ name = "npc_dota_neutral_centaur_khan", team = 4, isHero = false, hp = 900, maxHp = 900, loc = Vector(-1820, -2620, 128) })
+world.neutrals = { neut }
+local okStk, tagStk = MH.TryFlashFarmOrStackJungle(sf, {}, {})
+assertTrue(okStk and tagStk == "5v5_jungle_stack_aggro",
+    "Stacks nearest mid neutral camp at :54 window when mid lane is shoved in 5v5")
+
+-- 5v5 Defensive TP to save besieged allied tower!
+Brain.ResetForTest()
+world.time = 600.0
+sf._loc = Vector(-4000, -3500, 128); sf._hp = 1800; sf._mp = 800
+sf._items = { [0] = newAbility({ name = "item_tpscroll", level = 1, ready = true }) }
+local topT1 = newUnit({ name = "npc_dota_goodguys_tower1_top", team = TEAM_RADIANT, isHero = false, hp = 1200, loc = Vector(-6200, 1800, 128) })
+world.towers[TEAM_RADIANT] = { [TOWER_TOP_1] = topT1 }
+e1._loc = Vector(-6000, 1600, 128)
+local okTp, tagTp = MH.TryDefensiveTP(sf, { e1 })
+assertTrue(okTp and tagTp == "5v5_tp_defend_tower",
+    "TPs to defend allied tower under attack in 5v5 when healthy")
+
+-- 13. LATE-GAME ADAPTIVE ITEMIZATION, COUNTER INJECTION & 6-SLOT AUTO-SELLING
+Brain.ResetForTest()
+world.playersPerTeam = 5
+world.time = 700.0
+local pa   = newUnit({ name = "npc_dota_hero_phantom_assassin", team = TEAM_DIRE, pid = 5 })
+local doom = newUnit({ name = "npc_dota_hero_doom_bringer",     team = TEAM_DIRE, pid = 6 })
+local b5 = EC.EnsureActiveBuild(sf, true, { pa, bb, doom })
+assertTrue(EC.GetArchetype() == "5v5_hybrid_carry" and #b5 >= 40,
+    "5v5 adaptive economy selects full 6-slot+Shard+MoonShard Hybrid Carry build vs tanky cores")
+-- Fill all 9 main+backpack slots so auto-sell must kick in!
+sf._items = {}
+for sl = 0, 8 do sf._items[sl] = newAbility({ name = (sl == 0 and "item_wraith_band" or "item_power_treads"), level = 1 }) end
+sf._sold = {}
+local didSell = EC.TryMakeSlotForUpgrade(sf, 2250)
+assertTrue(didSell and sf._sold[1] == "item_wraith_band",
+    "Automatically sells early-game filler (Wraith Band) when 6-slotted for late-game upgrade")
+
 print(string.format("\n========================================"))
-print(string.format("OPENSF 1V1 RESULTS: %d passed, %d failed", passed, failed))
+print(string.format("OPENSF MASTER (1V1 + 5V5) RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))
 if failed > 0 then os.exit(1) end

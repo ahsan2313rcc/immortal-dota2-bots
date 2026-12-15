@@ -355,4 +355,242 @@ function M.EstimateIncomingBurst(bot, enemy)
     return burst, hasProj
 end
 
+--------------------------------------------------------------------------------
+-- Multi-Hero (5v5) Detection, Targeting, Threat & Item Helpers
+--------------------------------------------------------------------------------
+function M.GetEnemyTeam(bot)
+    local t = (bot and bot.GetTeam and bot:GetTeam()) or TEAM_RADIANT
+    return (t == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+end
+
+-- Auto-detects 5v5 / multi-hero matches (>1 player on either team) vs pure 1v1!
+function M.IsMultiHeroMode(bot)
+    if C.FORCE_5V5_MODE then return true end
+    if GetTeamPlayers then
+        local myTeam = (bot and bot.GetTeam and bot:GetTeam()) or (GetTeam and GetTeam()) or TEAM_RADIANT
+        local enTeam = (myTeam == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+        local myP = GetTeamPlayers(myTeam)
+        local enP = GetTeamPlayers(enTeam)
+        if (myP and #myP > 1) or (enP and #enP > 1) then
+            return true
+        end
+    end
+    if GetUnitList and UNIT_LIST_ENEMY_HEROES then
+        local list = GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}
+        local realCnt = 0
+        for i = 1, #list do
+            local u = list[i]
+            if u and (not u.IsNull or not u:IsNull()) and (not u.IsIllusion or not u:IsIllusion()) then
+                realCnt = realCnt + 1
+            end
+        end
+        if realCnt > 1 then return true end
+    end
+    return false
+end
+
+function M.GetAllEnemies(bot, maxRange)
+    local out = {}
+    local seen = {}
+    local bLoc = M.IsValid(bot) and bot:GetLocation() or nil
+    local function add(u)
+        if not M.IsValidEnemy(u) then return end
+        if u.IsIllusion and u:IsIllusion() then return end
+        if seen[u] then return end
+        if maxRange and bLoc and M.Dist2D(bLoc, u:GetLocation()) > maxRange then return end
+        seen[u] = true
+        out[#out + 1] = u
+    end
+    if M.IsValid(bot) and bot.GetNearbyHeroes then
+        local near = bot:GetNearbyHeroes(math.min(maxRange or 1600, 1600), true, BOT_MODE_NONE) or {}
+        for i = 1, #near do add(near[i]) end
+    end
+    if GetUnitList and UNIT_LIST_ENEMY_HEROES then
+        local all = GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}
+        for i = 1, #all do add(all[i]) end
+    end
+    return out
+end
+
+function M.GetAllAllies(bot, maxRange)
+    local out = {}
+    local seen = {}
+    local bLoc = M.IsValid(bot) and bot:GetLocation() or nil
+    local function add(u)
+        if not M.IsValid(u) or u == bot then return end
+        if u.IsIllusion and u:IsIllusion() then return end
+        if seen[u] then return end
+        if maxRange and bLoc and M.Dist2D(bLoc, u:GetLocation()) > maxRange then return end
+        seen[u] = true
+        out[#out + 1] = u
+    end
+    if M.IsValid(bot) and bot.GetNearbyHeroes then
+        local near = bot:GetNearbyHeroes(math.min(maxRange or 1600, 1600), false, BOT_MODE_NONE) or {}
+        for i = 1, #near do add(near[i]) end
+    end
+    if GetUnitList and UNIT_LIST_ALLIED_HEROES then
+        local all = GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}
+        for i = 1, #all do add(all[i]) end
+    end
+    return out
+end
+
+function M.CountNearbyHeroes(list, loc, radius)
+    if not list or not loc then return 0 end
+    local cnt = 0
+    for i = 1, #list do
+        local u = list[i]
+        if M.IsValid(u) and M.Dist2D(u:GetLocation(), loc) <= radius then
+            cnt = cnt + 1
+        end
+    end
+    return cnt
+end
+
+-- Priority-weighted primary target selector (works identically for 1v1 and 5v5!)
+function M.GetPrimaryEnemy(bot, enemies, maxRange)
+    if not M.IsValid(bot) then return nil end
+    enemies = enemies or M.GetAllEnemies(bot, maxRange or 1600)
+    if #enemies == 0 then return nil end
+    if #enemies == 1 then
+        if not maxRange or M.UnitDist(bot, enemies[1]) <= maxRange then
+            return enemies[1]
+        end
+        return nil
+    end
+
+    local bLoc = bot:GetLocation()
+    local best, bestScore = nil, -99999
+    for i = 1, #enemies do
+        local e = enemies[i]
+        if M.IsValidEnemy(e) then
+            local d = M.Dist2D(bLoc, e:GetLocation())
+            if (not maxRange) or d <= maxRange then
+                local sc = 200 - d * 0.14
+                local hpPct = M.HealthPct(e)
+                local eHp = e:GetHealth() or 9999
+                -- Huge focus-fire priority for channeling, low HP killable, or Raze-stacked targets!
+                if e.IsChanneling and e:IsChanneling() then sc = sc + 140 end
+                if hpPct < 0.35 then sc = sc + 120 elseif hpPct < 0.60 then sc = sc + 45 end
+                if eHp <= M.EstimateAutoDamage(bot, e) * 3.0 then sc = sc + 95 end
+                sc = sc + M.GetRazeStacks(e) * 40
+                -- Prefer squishy high-DPS targets over full-HP armor tanks
+                local armor = (e.GetArmor and e:GetArmor()) or 5
+                sc = sc - math.max(0, armor - 10) * 3.0
+                if e.IsInvulnerable and e:IsInvulnerable() then sc = sc - 180 end
+                if sc > bestScore then
+                    bestScore = sc
+                    best = e
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Dynamic effective attack range (accounts for Dragon Lance / Hurricane Pike / neutral range bonuses!)
+function M.GetAttackRange(bot)
+    if not M.IsValid(bot) then return C.ATTACK_RANGE end
+    local r = (bot.GetAttackRange and bot:GetAttackRange()) or C.ATTACK_RANGE
+    if r < 400 then r = C.ATTACK_RANGE end
+    if M.FindItem(bot, "item_hurricane_pike", false) or M.FindItem(bot, "item_dragon_lance", false) then
+        r = math.max(r, C.ATTACK_RANGE + 150)
+    end
+    return r
+end
+
+-- Requiem cast point accounting for Arcane Blink cast-point reduction!
+function M.GetRequiemCastPoint(bot)
+    if M.IsValid(bot) and bot.HasModifier and bot:HasModifier("modifier_item_arcane_blink_buff") then
+        return C.REQUIEM_CAST_POINT * 0.55
+    end
+    return C.REQUIEM_CAST_POINT
+end
+
+function M.FindAnyReadyItem(bot, names)
+    for i = 1, #names do
+        local it, sl = M.FindReadyItem(bot, names[i])
+        if it then return it, names[i], sl end
+    end
+    return nil, nil, -1
+end
+
+-- Detect whether SF currently suffers a dispellable debuff (triggers Manta / Satanic / Eul's / BKB!)
+function M.HasDispellableDebuff(bot)
+    if not M.IsValid(bot) then return false end
+    if bot.IsSilenced and bot:IsSilenced() then return true end
+    if bot.IsRooted and bot:IsRooted() then return true end
+    if bot.IsDisarmed and bot:IsDisarmed() then return true end
+    if bot.HasModifier then
+        local badMods = {
+            "modifier_item_spirit_vessel_damage",
+            "modifier_item_urn_damage",
+            "modifier_orchid_malevolence_debuff",
+            "modifier_bloodthorn_debuff",
+            "modifier_rod_of_atos_debuff",
+            "modifier_gungnir_debuff",
+            "modifier_skywrath_mage_ancient_seal",
+            "modifier_silencer_global_silence",
+            "modifier_silencer_last_word",
+            "modifier_drowranger_wave_of_silence",
+            "modifier_treant_overgrowth",
+            "modifier_crystal_maiden_frostbite",
+            "modifier_nevermore_shadowraze_debuff",
+        }
+        for i = 1, #badMods do
+            if bot:HasModifier(badMods[i]) then return true end
+        end
+    end
+    return false
+end
+
+-- Check if any enemy hero or item poses an invisibility threat (for Sentry / Dust!)
+function M.HasInvisThreat(enemies)
+    if not enemies then return false end
+    for i = 1, #enemies do
+        local e = enemies[i]
+        if e and (not e.IsNull or not e:IsNull()) then
+            local name = (e.GetUnitName and e:GetUnitName()) or ""
+            if C.INVIS_HEROES[name] then return true end
+            if e.FindItemSlot then
+                if e:FindItemSlot("item_invis_sword") >= 0
+                    or e:FindItemSlot("item_silver_edge") >= 0
+                    or e:FindItemSlot("item_glimmer_cape") >= 0 then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- Find the optimal cluster point covering the most enemies within `radius` (for Blink->Requiem & multi-Raze!)
+function M.FindEnemyClusterCenter(enemies, radius, maxFromLoc, maxFromDist)
+    if not enemies or #enemies == 0 then return nil, 0 end
+    local bestLoc, bestCnt = nil, 0
+    for i = 1, #enemies do
+        local ei = enemies[i]
+        if M.IsValidEnemy(ei) and not (ei.IsInvulnerable and ei:IsInvulnerable()) then
+            local li = ei:GetLocation()
+            if (not maxFromLoc) or M.Dist2D(maxFromLoc, li) <= (maxFromDist or 1400) then
+                local sumX, sumY, cnt = 0, 0, 0
+                for j = 1, #enemies do
+                    local ej = enemies[j]
+                    if M.IsValidEnemy(ej) and M.Dist2D(li, ej:GetLocation()) <= radius then
+                        local lj = ej:GetLocation()
+                        sumX = sumX + lj.x
+                        sumY = sumY + lj.y
+                        cnt = cnt + 1
+                    end
+                end
+                if cnt > bestCnt then
+                    bestCnt = cnt
+                    bestLoc = Vector(sumX / cnt, sumY / cnt, li.z or 128)
+                end
+            end
+        end
+    end
+    return bestLoc, bestCnt
+end
+
 return M

@@ -1,6 +1,6 @@
 --------------------------------------------------------------------------------
--- OpenSF 1v1: Strict-Rules Economy, Personal Courier Ferrying, Skill Leveling,
---             Power Treads Switching & Clutch Consumables (Faerie/Wand/Salve/Mango)
+-- OpenSF Master Economy: Adaptive 1v1 + 5v5 Early-to-Ultra-Late Itemization,
+--   Reactive Counter-Items, Ward Buying, Slot Selling, Courier & Clutch Items
 --------------------------------------------------------------------------------
 
 local C = require(GetScriptDirectory() .. "/sf1v1/config")
@@ -8,77 +8,260 @@ local M = require(GetScriptDirectory() .. "/sf1v1/math_utils")
 
 local EC = {}
 
--- Pro 1v1 SF Strict Item Progression (NO Bottle, NO Raindrops, NO Soul Ring when STRICT_1V1_RULES=true!)
--- Max Lv1 damage (+10 dmg!) -> Stick -> 2x Wraith Band -> Boots -> Wand -> Power Treads -> Blight Stone
--- -> Dragon Lance (+150 range dominance!) -> Eul's (Requiem one-shot) -> Blink -> BKB!
-local CORE_BUILD_STRICT = {
-    -- Starting 590g: 2x Slippers (+6 Agi) + Circlet (+2 all) + Faerie (+2 dmg / +85 HP) + Tango!
+-- 1. Pro 1v1 SF Strict Build (NO Bottle, NO Raindrops, NO Soul Ring!)
+--    Scales all the way to ultra-late game:
+--    Starting 590g -> Stick -> 2x Wraith Band -> Boots -> Wand -> Treads -> Blight Stone
+--    -> Dragon Lance -> Eul's -> Blink -> BKB -> Hurricane Pike -> Aghanim's Scepter
+--    -> Arcane Blink -> Wind Waker -> Scythe of Vyse -> Refresher Orb -> Shard -> Moon Shard!
+local CORE_BUILD_1V1_STRICT = {
+    -- Starting 590g: Max Lv1 base damage (+10 dmg + 85 HP bait!)
     "item_faerie_fire",
     "item_slippers",
     "item_slippers",
     "item_circlet",
     "item_tango",
-    -- Early 1v1 snowball: Magic Stick (charges from Raze wars!) -> Wraith Band #1 -> Wraith Band #2
+    -- Early 1v1 snowball
     "item_magic_stick",
     "item_recipe_wraith_band",
     "item_circlet",
     "item_recipe_wraith_band",
-    -- Boots of Speed (mandatory for Raze dodging + Triple-Raze chase!)
     "item_boots",
-    -- Finish Magic Wand cleanly using recipe (frees slots, 20 max charges!)
     "item_branches",
     "item_branches",
     "item_recipe_magic_wand",
-    -- Power Treads (INT/STR/AGI tread-switching!)
+    -- Power Treads + Blight Stone
     "item_gloves",
     "item_boots_of_elves",
-    -- Blight Stone (-2 armor melts enemy SF & Mid T1 tower!)
     "item_blight_stone",
-    -- Dragon Lance (+150 attack range = uncontested harass & safe T1 tower chip!)
+    -- Dragon Lance
     "item_boots_of_elves",
     "item_boots_of_elves",
     "item_ogre_axe",
-    -- Eul's Scepter (100-to-0 Requiem one-shot + dodge enemy Razes/Requiem!)
+    -- Eul's Scepter (Requiem 1-shot!)
     "item_wind_lace",
     "item_void_stone",
     "item_staff_of_wizardry",
     "item_recipe_cyclone",
-    -- Blink Dagger (instant Blink -> Eul's -> Requiem!)
+    -- Blink Dagger
     "item_blink",
-    -- Black King Bar (unstoppable late-1v1 manfight!)
+    -- Black King Bar
     "item_ogre_axe",
     "item_mithril_hammer",
     "item_recipe_black_king_bar",
+    -- Late-Game Upgrade 1: Hurricane Pike (kiting + 4 unlimited-range shots!)
+    "item_staff_of_wizardry",
+    "item_fluffy_hat",
+    "item_recipe_force_staff",
+    "item_recipe_hurricane_pike",
+    -- Late-Game Upgrade 2: Aghanim's Scepter (more Requiem lines + return heal!)
+    "item_point_booster",
+    "item_ogre_axe",
+    "item_blade_of_alacrity",
+    "item_staff_of_wizardry",
+    -- Late-Game Upgrade 3: Arcane Blink (cuts Requiem cast point nearly in half!)
+    "item_mystic_staff",
+    "item_recipe_arcane_blink",
+    -- Late-Game Upgrade 4: Wind Waker (mobile cyclone save + Requiem setup!)
+    "item_mystic_staff",
+    "item_recipe_wind_waker",
+    -- Late-Game Upgrade 5: Scythe of Vyse (instant 0-cast-point Hex!)
+    "item_mystic_staff",
+    "item_ultimate_orb",
+    "item_void_stone",
+    -- Late-Game Upgrade 6: Refresher Orb (Double BKB + Double Requiem + Double Hex!)
+    "item_cornucopia",
+    "item_tiara_of_selemene",
+    "item_recipe_refresher",
+    -- Ultra-Late Consumables: Aghanim's Shard + Moon Shard!
+    "item_aghanims_shard",
+    "item_hyperstone",
+    "item_hyperstone",
+}
+
+-- 2. 5v5 Physical / Hybrid Carry Build (Standard Immortal 5v5 Right-Click + BKB + Satanic Monster!)
+local CORE_BUILD_5V5_CARRY = {
+    -- Starting 590g
+    "item_faerie_fire",
+    "item_slippers",
+    "item_slippers",
+    "item_circlet",
+    "item_tango",
+    -- 5v5 Mid Sustain & Early Tempo: Bottle -> Stick -> Wraith Band -> Boots -> Wand -> Treads
+    "item_bottle",
+    "item_magic_stick",
+    "item_recipe_wraith_band",
+    "item_boots",
+    "item_branches",
+    "item_branches",
+    "item_recipe_magic_wand",
+    "item_gloves",
+    "item_boots_of_elves",
+    -- Mid-Game Core: Dragon Lance -> Manta Style (dispel + DPS!) -> Black King Bar!
+    "item_boots_of_elves",
+    "item_boots_of_elves",
+    "item_ogre_axe",
+    "item_blade_of_alacrity",
+    "item_boots_of_elves",
+    "item_recipe_yasha",
+    "item_ultimate_orb",
+    "item_recipe_manta",
+    "item_ogre_axe",
+    "item_mithril_hammer",
+    "item_recipe_black_king_bar",
+    -- Late-Game Core: Hurricane Pike -> Daedalus -> Satanic -> Butterfly -> Swift Blink!
+    "item_staff_of_wizardry",
+    "item_fluffy_hat",
+    "item_recipe_force_staff",
+    "item_recipe_hurricane_pike",
+    "item_broadsword",
+    "item_blades_of_attack",
+    "item_recipe_lesser_crit",
+    "item_demon_edge",
+    "item_recipe_greater_crit",
+    "item_morbid_mask",
+    "item_claymore",
+    "item_reaver",
+    "item_eagle",
+    "item_talisman_of_evasion",
+    "item_quarterstaff",
+    "item_blink",
+    "item_eagle",
+    "item_recipe_swift_blink",
+    -- Ultra-Late Consumables: Aghanim's Shard + Aghanim's Scepter + Moon Shard!
+    "item_aghanims_shard",
+    "item_point_booster",
+    "item_ogre_axe",
+    "item_blade_of_alacrity",
+    "item_staff_of_wizardry",
+    "item_hyperstone",
+    "item_hyperstone",
+}
+
+-- 3. 5v5 Magic Nuker / Blink-Eul's-Requiem-Refresher Build (vs squishy caster/burst teams!)
+local CORE_BUILD_5V5_MAGIC = {
+    "item_faerie_fire",
+    "item_slippers",
+    "item_slippers",
+    "item_circlet",
+    "item_tango",
+    "item_bottle",
+    "item_magic_stick",
+    "item_boots",
+    "item_branches",
+    "item_branches",
+    "item_recipe_magic_wand",
+    "item_gloves",
+    "item_boots_of_elves",
+    -- Eul's -> Blink -> BKB -> Aghanim's Scepter -> Arcane Blink -> Wind Waker -> Hex -> Refresher!
+    "item_wind_lace",
+    "item_void_stone",
+    "item_staff_of_wizardry",
+    "item_recipe_cyclone",
+    "item_blink",
+    "item_ogre_axe",
+    "item_mithril_hammer",
+    "item_recipe_black_king_bar",
+    "item_point_booster",
+    "item_ogre_axe",
+    "item_blade_of_alacrity",
+    "item_staff_of_wizardry",
+    "item_mystic_staff",
+    "item_recipe_arcane_blink",
+    "item_mystic_staff",
+    "item_recipe_wind_waker",
+    "item_mystic_staff",
+    "item_ultimate_orb",
+    "item_void_stone",
+    "item_cornucopia",
+    "item_tiara_of_selemene",
+    "item_recipe_refresher",
+    "item_aghanims_shard",
+    "item_hyperstone",
+    "item_hyperstone",
+}
+
+-- Reactive Counter-Item Component Recipes (dynamically injected into 5v5 builds!)
+local COUNTER_RECIPES = {
+    silver_edge = {
+        "item_shadow_amulet", "item_blitz_knuckles", "item_broadsword",
+        "item_broadsword", "item_blades_of_attack", "item_recipe_lesser_crit",
+        "item_recipe_silver_edge",
+    },
+    mkb = {
+        "item_demon_edge", "item_javelin", "item_blitz_knuckles", "item_recipe_monkey_king_bar",
+    },
+    linkens = {
+        "item_ultimate_orb", "item_cornucopia", "item_recipe_sphere",
+    },
+    bloodthorn = {
+        "item_oblivion_staff", "item_oblivion_staff", "item_recipe_orchid",
+        "item_mage_slayer", "item_recipe_bloodthorn",
+    },
+}
+
+-- Early-game filler items eligible for auto-selling when 6-slotted for late-game upgrades!
+local SELL_PRIORITY = {
+    "item_tango",
+    "item_branches",
+    "item_faerie_fire",
+    "item_enchanted_mango",
+    "item_blight_stone",
+    "item_slippers",
+    "item_circlet",
+    "item_wraith_band",
+    "item_magic_stick",
+    "item_bottle",
+    "item_magic_wand",
 }
 
 local state = {
+    activeBuild       = nil,
+    archetype         = "1v1_strict",
     buildIdx          = 1,
+    injectedCounters  = {},
     lastCourierCmdAt  = -99,
     lastPurchaseAt    = -99,
     lastSalveBuyAt    = -99,
     lastMangoBuyAt    = -99,
     lastFaerieBuyAt   = -99,
+    lastObsBuyAt      = -99,
+    lastSenBuyAt      = -99,
+    lastDustBuyAt     = -99,
+    lastTpBuyAt       = -99,
     lastTreadSwitchAt = -99,
-    treadMode         = "agi", -- "str"=0, "int"=1, "agi"=2 in Dota 2 Power Treads stat enum!
+    treadMode         = "agi",
 }
 
 function EC.ResetForTest()
     state = {
+        activeBuild       = nil,
+        archetype         = "1v1_strict",
         buildIdx          = 1,
+        injectedCounters  = {},
         lastCourierCmdAt  = -99,
         lastPurchaseAt    = -99,
         lastSalveBuyAt    = -99,
         lastMangoBuyAt    = -99,
         lastFaerieBuyAt   = -99,
+        lastObsBuyAt      = -99,
+        lastSenBuyAt      = -99,
+        lastDustBuyAt     = -99,
+        lastTpBuyAt       = -99,
         lastTreadSwitchAt = -99,
         treadMode         = "agi",
     }
 end
 
+local function cloneList(src)
+    local out = {}
+    for i = 1, #src do out[i] = src[i] end
+    return out
+end
+
 local function countItemOwned(bot, itemName)
     if not M.IsValid(bot) or not bot.GetItemInSlot then return 0 end
     local cnt = 0
-    for sl = 0, 14 do -- main (0-5), backpack (6-8), stash (9-14)
+    for sl = 0, 14 do
         local it = bot:GetItemInSlot(sl)
         if it and it.GetName and it:GetName() == itemName then
             cnt = cnt + 1
@@ -87,17 +270,112 @@ local function countItemOwned(bot, itemName)
     return cnt
 end
 
-local function countFreeMainSlots(bot)
+local function countFreeSlots(bot, maxSlot)
     if not M.IsValid(bot) or not bot.GetItemInSlot then return 0 end
     local free = 0
-    for sl = 0, 5 do
+    for sl = 0, (maxSlot or 5) do
         if bot:GetItemInSlot(sl) == nil then free = free + 1 end
     end
     return free
 end
 
+-- Select optimal build archetype once (1v1 strict vs 5v5 physical carry vs 5v5 magic nuker)
+function EC.EnsureActiveBuild(bot, isMultiHero, enemies)
+    if state.activeBuild then
+        -- If mode transitioned to 5v5 before first mid-game purchase, switch cleanly!
+        if isMultiHero and state.archetype == "1v1_strict" and state.buildIdx <= 6 then
+            state.activeBuild = nil
+        else
+            return state.activeBuild
+        end
+    end
+
+    if not isMultiHero then
+        state.archetype = "1v1_strict"
+        state.activeBuild = cloneList(CORE_BUILD_1V1_STRICT)
+        return state.activeBuild
+    end
+
+    -- 5v5 Archetype Heuristic:
+    -- Prefer Magic Blink-Requiem build if enemy lineup has <= 1 heavy tank/passive hero AND >= 2 squishy casters;
+    -- otherwise Physical/Hybrid Carry (Dragon Lance -> Manta -> BKB -> Pike -> Daedalus -> Satanic -> Butterfly)!
+    local tankCnt, squishyCnt = 0, 0
+    if enemies then
+        for i = 1, #enemies do
+            local e = enemies[i]
+            if e and (not e.IsNull or not e:IsNull()) then
+                local nm = (e.GetUnitName and e:GetUnitName()) or ""
+                if C.PASSIVE_BREAK_HEROES[nm] or C.MELEE_DIVER_HEROES[nm] then
+                    tankCnt = tankCnt + 1
+                else
+                    squishyCnt = squishyCnt + 1
+                end
+            end
+        end
+    end
+
+    if tankCnt == 0 and squishyCnt >= 3 then
+        state.archetype = "5v5_magic_nuker"
+        state.activeBuild = cloneList(CORE_BUILD_5V5_MAGIC)
+    else
+        state.archetype = "5v5_hybrid_carry"
+        state.activeBuild = cloneList(CORE_BUILD_5V5_CARRY)
+    end
+    return state.activeBuild
+end
+
+-- Dynamically inject reactive counter-items into the 5v5 queue based on enemy heroes & items!
+function EC.InjectReactiveCounters(bot, isMultiHero, enemies)
+    if not isMultiHero or not enemies or #enemies == 0 or not state.activeBuild then return end
+    if state.buildIdx < 14 then return end -- Finish early boots/wand/treads before injecting big counters!
+
+    local needSilverEdge, needMkb, needLinkens = false, false, false
+    for i = 1, #enemies do
+        local e = enemies[i]
+        if e and (not e.IsNull or not e:IsNull()) then
+            local nm = (e.GetUnitName and e:GetUnitName()) or ""
+            if C.PASSIVE_BREAK_HEROES[nm] then needSilverEdge = true end
+            if C.EVASION_HEROES[nm] or (e.FindItemSlot and e:FindItemSlot("item_butterfly") >= 0) then
+                needMkb = true
+            end
+            if C.LINKEN_THREAT_HEROES[nm] then needLinkens = true end
+        end
+    end
+
+    local function inject(key, recipe)
+        if state.injectedCounters[key] then return end
+        state.injectedCounters[key] = true
+        -- Insert right after current position (or after BKB if before BKB!)
+        local insertPos = math.min(#state.activeBuild + 1, math.max(state.buildIdx, 25))
+        for j = #recipe, 1, -1 do
+            table.insert(state.activeBuild, insertPos, recipe[j])
+        end
+    end
+
+    if needSilverEdge then inject("silver_edge", COUNTER_RECIPES.silver_edge) end
+    if needLinkens    then inject("linkens",     COUNTER_RECIPES.linkens) end
+    if needMkb        then inject("mkb",         COUNTER_RECIPES.mkb) end
+end
+
+-- Late-game auto-selling of early fillers when inventory+backpack is full
+function EC.TryMakeSlotForUpgrade(bot, nextItemCost)
+    if not M.IsValid(bot) or not bot.ActionImmediate_SellItem then return false end
+    if (nextItemCost or 0) < 450 then return false end
+    if countFreeSlots(bot, 8) >= 1 then return false end -- Still have at least 1 free main/backpack slot
+
+    for i = 1, #SELL_PRIORITY do
+        local name = SELL_PRIORITY[i]
+        local it = M.FindItem(bot, name, true)
+        if it then
+            bot:ActionImmediate_SellItem(it)
+            return true
+        end
+    end
+    return false
+end
+
 --------------------------------------------------------------------------------
--- 1. Optimal 1v1 SF Skill Leveling (Necromastery -> Raze -> Raze -> Necro -> Raze -> Requiem)
+-- 1. Full Lv1..25 Skill & Talent Leveling
 --------------------------------------------------------------------------------
 function EC.LevelUpAbilities(bot)
     if not M.IsValid(bot) then return false end
@@ -119,7 +397,6 @@ function EC.LevelUpAbilities(bot)
     end
 
     if tryUpgrade(nextSkill) then return true end
-    -- Fallback scan through priority order
     for i = 1, #C.SKILL_ORDER do
         if tryUpgrade(C.SKILL_ORDER[i]) then return true end
     end
@@ -127,40 +404,85 @@ function EC.LevelUpAbilities(bot)
 end
 
 --------------------------------------------------------------------------------
--- 2. Dynamic 1v1 SF Item Purchasing (Relentless Salve, Mango & Faerie Ferrying + Core Build!)
---    Strictly obeys C.STRICT_1V1_RULES (never buys Bottle, Raindrops, or Soul Ring!)
+-- 2. Dynamic Item Purchasing (1v1 Strict + 5v5 Adaptive Late-Game + Wards!)
 --------------------------------------------------------------------------------
-function EC.PurchaseThink(bot)
+function EC.PurchaseThink(bot, isMultiHero, enemies)
     if not M.IsValid(bot) then return false, nil end
     local now = M.Now()
     if (now - state.lastPurchaseAt) < 0.25 then return false, nil end
     state.lastPurchaseAt = now
 
+    if isMultiHero == nil then isMultiHero = M.IsMultiHeroMode(bot) end
+    local build = EC.EnsureActiveBuild(bot, isMultiHero, enemies)
+    EC.InjectReactiveCounters(bot, isMultiHero, enemies)
+
     local gold = (bot.GetGold and bot:GetGold()) or 0
 
-    -- A. Relentless OpenAI-Style Regen & Burst Consumables (after initial 590g starting items!)
-    if state.buildIdx > 5 and now > 15 then
+    -- A. Post-Starting Consumables, Free Observer Wards & Anti-Invis Detection
+    if state.buildIdx > 5 and now > 5 then
         local hpPct = M.HealthPct(bot)
         local mpPct = M.ManaPct(bot)
 
-        -- 1. Healing Salve (110g): ALWAYS have a Salve ready when below 75% HP!
-        if hpPct < 0.75 and countItemOwned(bot, "item_flask") == 0
+        -- 1. Free Observer Ward (0g!): 1v1 mid uphill vision OR 5v5 vision control!
+        local wantObs = (isMultiHero or C.ALLOW_1V1_MID_WARD)
+            and countItemOwned(bot, "item_ward_observer") == 0
+            and countItemOwned(bot, "item_ward_dispenser") == 0
+            and countFreeSlots(bot, 8) >= 1
+            and (now - state.lastObsBuyAt) >= 150.0
+        if wantObs then
+            local stock = (GetItemStockCount and GetItemStockCount("item_ward_observer")) or 1
+            if stock > 0 then
+                bot:ActionImmediate_PurchaseItem("item_ward_observer")
+                state.lastObsBuyAt = now
+                return true, "buy_observer_ward"
+            end
+        end
+
+        -- 2. 5v5 Anti-Invis Dust & Sentry Dewarding!
+        if isMultiHero then
+            local hasInvis = M.HasInvisThreat(enemies)
+            if hasInvis and countItemOwned(bot, "item_dust") == 0 and countFreeSlots(bot, 8) >= 1
+                and (now - state.lastDustBuyAt) >= 35.0 and gold >= 80 then
+                bot:ActionImmediate_PurchaseItem("item_dust")
+                state.lastDustBuyAt = now
+                return true, "buy_anti_invis_dust"
+            end
+            if (hasInvis or now > 360) and countItemOwned(bot, "item_ward_sentry") == 0
+                and countItemOwned(bot, "item_ward_dispenser") == 0
+                and countFreeSlots(bot, 8) >= 1 and (now - state.lastSenBuyAt) >= 180.0 and gold >= 50 then
+                bot:ActionImmediate_PurchaseItem("item_ward_sentry")
+                state.lastSenBuyAt = now
+                return true, "buy_sentry_ward"
+            end
+            -- Keep a TP Scroll in 5v5 unless carrying Boots of Travel
+            if now > 180 and countItemOwned(bot, "item_tpscroll") == 0
+                and countItemOwned(bot, "item_travel_boots") == 0
+                and countItemOwned(bot, "item_travel_boots_2") == 0
+                and (now - state.lastTpBuyAt) >= 40.0 and gold >= 100 then
+                bot:ActionImmediate_PurchaseItem("item_tpscroll")
+                state.lastTpBuyAt = now
+                return true, "buy_tp_scroll"
+            end
+        end
+
+        -- 3. Healing Salve (110g): Early-mid lane sustain when <75% HP!
+        if now < 900 and hpPct < 0.75 and countItemOwned(bot, "item_flask") == 0
             and (now - state.lastSalveBuyAt) >= 10.0 and gold >= 110 then
             bot:ActionImmediate_PurchaseItem("item_flask")
             state.lastSalveBuyAt = now
             return true, "buy_reactive_salve"
         end
 
-        -- 2. Enchanted Mango (65g): ALWAYS keep 1-2 Mangoes ready for instant lethal Triple-Raze mana!
-        if mpPct < 0.58 and countItemOwned(bot, "item_enchanted_mango") < 2
+        -- 4. Enchanted Mango (65g): Instant lethal Raze mana in lane!
+        if now < 900 and mpPct < 0.58 and countItemOwned(bot, "item_enchanted_mango") < 2
             and (now - state.lastMangoBuyAt) >= 11.0 and gold >= 65 then
             bot:ActionImmediate_PurchaseItem("item_enchanted_mango")
             state.lastMangoBuyAt = now
             return true, "buy_reactive_mango"
         end
 
-        -- 3. Early Replacement Faerie Fire (65g): if we burned our starting Faerie Fire before 5:00 & have a slot!
-        if now < 300 and countItemOwned(bot, "item_faerie_fire") == 0 and countFreeMainSlots(bot) >= 1
+        -- 5. Early Replacement Faerie Fire (65g)
+        if now < 300 and countItemOwned(bot, "item_faerie_fire") == 0 and countFreeSlots(bot, 5) >= 1
             and (now - state.lastFaerieBuyAt) >= 45.0 and gold >= 180 then
             bot:ActionImmediate_PurchaseItem("item_faerie_fire")
             state.lastFaerieBuyAt = now
@@ -168,15 +490,21 @@ function EC.PurchaseThink(bot)
         end
     end
 
-    -- B. Core Progression Build
-    while state.buildIdx <= #CORE_BUILD_STRICT do
-        local itemName = CORE_BUILD_STRICT[state.buildIdx]
-        -- Hard rule guard: NEVER purchase banned 1v1 items under STRICT_1V1_RULES!
-        if C.STRICT_1V1_RULES and (itemName == "item_bottle" or itemName == "item_infused_raindrop" or itemName == "item_soul_ring") then
+    -- B. Core + Late-Game + Injected Counter Progression Build
+    while state.buildIdx <= #build do
+        local itemName = build[state.buildIdx]
+        -- Hard rule guard: NEVER purchase banned 1v1 items in 1v1 mode under STRICT_1V1_RULES!
+        if (not isMultiHero) and C.STRICT_1V1_RULES
+            and (itemName == "item_bottle" or itemName == "item_infused_raindrop" or itemName == "item_soul_ring") then
             state.buildIdx = state.buildIdx + 1
+        elseif itemName == "item_aghanims_shard" and now < 900 then
+            -- Aghanim's Shard unlocks at 15:00 in Dota 2!
+            break
         else
             local cost = (GetItemCost and GetItemCost(itemName)) or 100
             if gold >= cost then
+                -- Free a slot automatically if 6-slotted + full backpack!
+                EC.TryMakeSlotForUpgrade(bot, cost)
                 bot:ActionImmediate_PurchaseItem(itemName)
                 state.buildIdx = state.buildIdx + 1
                 return true, "buy_" .. itemName
@@ -189,7 +517,7 @@ function EC.PurchaseThink(bot)
 end
 
 --------------------------------------------------------------------------------
--- 3. Personal Courier Automation (Relentless 1v1 Regen & Stat Ferrying!)
+-- 3. Personal Courier Automation (Relentless Regen, Wards & Late-Game Ferrying!)
 --------------------------------------------------------------------------------
 function EC.ManageCourier(bot, enemy)
     if not M.IsValid(bot) or not GetCourier or not bot.ActionImmediate_Courier then return false, nil end
@@ -202,7 +530,7 @@ function EC.ManageCourier(bot, enemy)
     local cState = GetCourierState and GetCourierState(courier) or 0
     local cLoc = courier:GetLocation()
 
-    -- Safety: Retreat courier immediately if enemy SF gets within 720u of it!
+    -- Safety: Retreat courier immediately if an enemy hero gets within 720u of it!
     if M.IsValidEnemy(enemy) and M.Dist2D(cLoc, enemy:GetLocation()) <= 720
         and cState ~= COURIER_STATE_AT_BASE and cState ~= COURIER_STATE_RETURNING_TO_BASE then
         state.lastCourierCmdAt = now
@@ -212,9 +540,18 @@ function EC.ManageCourier(bot, enemy)
 
     local stashVal   = (bot.GetStashValue and bot:GetStashValue()) or 0
     local courierVal = (bot.GetCourierValue and bot:GetCourierValue()) or 0
+    local hasFreeWardInStash = false
+    if bot.GetItemInSlot then
+        for sl = 9, 14 do
+            local it = bot:GetItemInSlot(sl)
+            if it and it.GetName and (it:GetName() == "item_ward_observer" or it:GetName() == "item_ward_sentry") then
+                hasFreeWardInStash = true
+                break
+            end
+        end
+    end
 
-    -- Dispatch courier whenever we have regen/items in stash (even a single 65g Mango or 110g Salve!)
-    if stashVal >= 65 and (cState == COURIER_STATE_AT_BASE or cState == COURIER_STATE_IDLE) then
+    if (stashVal >= 65 or hasFreeWardInStash) and (cState == COURIER_STATE_AT_BASE or cState == COURIER_STATE_IDLE) then
         state.lastCourierCmdAt = now
         bot:ActionImmediate_Courier(courier, COURIER_ACTION_TAKE_AND_TRANSFER_ITEMS)
         if COURIER_ACTION_BURST and (M.HealthPct(bot) < 0.65 or stashVal >= 450) then
@@ -240,7 +577,6 @@ function EC.SwitchTreads(bot, desiredStat)
     local now = M.Now()
     if (now - state.lastTreadSwitchAt) < 0.15 then return false end
 
-    -- Valve enum: ATTRIBUTE_STRENGTH=0, ATTRIBUTE_INTELLECT=1, ATTRIBUTE_AGILITY=2
     local wantEnum = (desiredStat == "str" and 0) or (desiredStat == "int" and 1) or 2
     local cur = pt:GetPowerTreadsStat()
     if cur ~= wantEnum then
@@ -253,7 +589,7 @@ function EC.SwitchTreads(bot, desiredStat)
 end
 
 --------------------------------------------------------------------------------
--- 5. Clutch Survival & Tempo Consumable Usage (Faerie Fire, Wand, Mango, Salve, Tango, BKB)
+-- 5. Clutch Survival & Tempo Consumable Usage (Faerie, Wand, Bottle, Mango, Salve, Tango, BKB)
 --------------------------------------------------------------------------------
 function EC.UseClutchItems(bot, enemy)
     if not M.IsValid(bot) then return false, nil end
@@ -264,7 +600,7 @@ function EC.UseClutchItems(bot, enemy)
     local distE  = M.IsValidEnemy(enemy) and M.UnitDist(bot, enemy) or 9999
     local incBurst = M.EstimateIncomingBurst(bot, enemy)
 
-    -- 5A. CLUTCH MAGIC WAND / STICK (on lethal incoming burst OR critical HP < 26% in combat!)
+    -- 5A. CLUTCH MAGIC WAND / STICK
     local wand = M.FindReadyItem(bot, "item_magic_wand") or M.FindReadyItem(bot, "item_magic_stick")
     if wand then
         local charges = (wand.GetCurrentCharges and wand:GetCurrentCharges()) or 0
@@ -300,7 +636,17 @@ function EC.UseClutchItems(bot, enemy)
         end
     end
 
-    -- 5E. SAFE HEALING SALVE (Step outside 1020u Far-Raze reach first so enemy NEVER cancels it!)
+    -- 5E. BOTTLE (5v5 Mode): sip safely when missing HP/MP and not actively taking burst!
+    local bottle = M.FindReadyItem(bot, "item_bottle")
+    if bottle and not (bot.HasModifier and bot:HasModifier("modifier_bottle_regeneration")) then
+        local charges = (bottle.GetCurrentCharges and bottle:GetCurrentCharges()) or 0
+        if charges > 0 and incBurst == 0 and (hpPct < 0.72 or mpPct < 0.55) and distE >= 550 then
+            bot:Action_UseAbility(bottle)
+            return true, "use_bottle_sustain"
+        end
+    end
+
+    -- 5F. SAFE HEALING SALVE (Step outside 1020u Far-Raze reach first!)
     local salve = M.FindReadyItem(bot, "item_flask")
     if salve and hpPct < 0.58 and not (bot.HasModifier and bot:HasModifier("modifier_flask_healing")) then
         if distE >= 1020 and incBurst == 0 then
@@ -308,13 +654,12 @@ function EC.UseClutchItems(bot, enemy)
             bot:Action_UseAbilityOnEntity(salve, bot)
             return true, "safe_healing_salve"
         elseif hpPct < 0.38 then
-            -- Step back safely out of enemy Far Raze range so we can Salve uncontested!
             bot:Action_MoveToLocation(C.SAFE_SALVE_SPOT[bot:GetTeam()])
             return true, "step_back_for_safe_salve"
         end
     end
 
-    -- 5F. TANGO on closest safe mid tree when <82% HP and not already Tango-healing
+    -- 5G. TANGO on closest safe tree
     local tango = M.FindReadyItem(bot, "item_tango")
     if tango and hpPct < 0.82 and not (bot.HasModifier and bot:HasModifier("modifier_tango_heal")) then
         if bot.GetNearbyTrees then
@@ -334,7 +679,7 @@ function EC.UseClutchItems(bot, enemy)
         end
     end
 
-    -- 5G. Defensive Power Treads -> STR when low HP / taking burst, else AGI for last-hitting!
+    -- 5H. Power Treads -> STR when low HP / taking burst, else AGI!
     if hpPct < 0.42 or incBurst > 120 then
         EC.SwitchTreads(bot, "str")
     else
@@ -342,6 +687,10 @@ function EC.UseClutchItems(bot, enemy)
     end
 
     return false, nil
+end
+
+function EC.GetArchetype()
+    return state.archetype
 end
 
 return EC

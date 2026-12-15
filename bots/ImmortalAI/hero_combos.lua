@@ -734,34 +734,118 @@ end
 -- 13. SHADOW FIEND: Eul's -> Timed Requiem of Souls + Exact Distance-Matched Razes!
 --------------------------------------------------------------------------------
 overrides["npc_dota_hero_nevermore"] = function(bot, enemies, fight)
-    local raze1 = bot:GetAbilityByName("nevermore_shadowraze1") -- 200 range
-    local raze2 = bot:GetAbilityByName("nevermore_shadowraze2") -- 450 range
-    local raze3 = bot:GetAbilityByName("nevermore_shadowraze3") -- 700 range
-    local req   = bot:GetAbilityByName("nevermore_requiem")
-    local euls  = findEuls(bot)
-    local bLoc  = bot:GetLocation()
-    local team  = bot:GetTeam()
+    local raze1   = bot:GetAbilityByName("nevermore_shadowraze1") -- 200 range
+    local raze2   = bot:GetAbilityByName("nevermore_shadowraze2") -- 450 range
+    local raze3   = bot:GetAbilityByName("nevermore_shadowraze3") -- 700 range
+    local frenzy  = bot:GetAbilityByName("nevermore_frenzy")
+    local req     = bot:GetAbilityByName("nevermore_requiem")
+    local euls    = findEuls(bot)
+    local blink   = findBlink(bot)
+    local hex     = findHex(bot)
+    local bkb     = U.FindActiveItem(bot, "item_black_king_bar")
+    local satanic = U.FindActiveItem(bot, "item_satanic")
+    local manta   = U.FindActiveItem(bot, "item_manta")
+    local pike    = U.FindActiveItem(bot, "item_hurricane_pike")
+    local abyssal = U.FindActiveItem(bot, "item_abyssal_blade")
+    local blood   = U.FindActiveItem(bot, "item_bloodthorn") or U.FindActiveItem(bot, "item_orchid")
+    local refresh = U.FindActiveItem(bot, "item_refresher")
+    local bLoc    = bot:GetLocation()
+    local team    = bot:GetTeam()
+    local hpPct   = (bot:GetMaxHealth() or 1) > 0 and ((bot:GetHealth() or 0) / bot:GetMaxHealth()) or 1
 
-    -- 1. Eul's -> Walk Underneath -> Exact Timed Requiem of Souls (1.67s cast point!)
+    -- 0. Defensive Manta Dispel, Satanic Turnaround & Hurricane Pike Melee Kite!
+    if manta and not bot:IsMagicImmune() and ((bot.IsSilenced and bot:IsSilenced()) or (bot.IsRooted and bot:IsRooted())) then
+        bot:Action_UseAbility(manta)
+        return true
+    end
+    if satanic and hpPct <= 0.48 and #enemies >= 1 then
+        local nearE = TB.SelectBestTarget(bot, 700)
+        if U.IsValidEnemy(nearE) then
+            bot:Action_UseAbility(satanic)
+            return true
+        end
+    end
+    if pike and hpPct <= 0.72 then
+        for i = 1, #enemies do
+            local e = enemies[i]
+            if U.IsValidEnemy(e) and not e:IsMagicImmune() and GetUnitToUnitDistance(bot, e) <= 360 then
+                bot:Action_UseAbilityOnEntity(pike, e)
+                return true
+            end
+        end
+    end
+
+    -- 1. Instant Lockdown Chains: Abyssal (vs BKB/Channel) -> Hex -> Bloodthorn/Orchid!
+    if abyssal and isInFight(bot) then
+        for i = 1, #enemies do
+            local e = enemies[i]
+            if U.IsValidEnemy(e) and GetUnitToUnitDistance(bot, e) <= 200
+                and ((e.IsChanneling and e:IsChanneling()) or e:IsMagicImmune()) then
+                bot:Action_UseAbilityOnEntity(abyssal, e)
+                return true
+            end
+        end
+    end
+    if hex and isInFight(bot) then
+        local tgt = TB.SelectBestTarget(bot, 800)
+        if U.IsValidEnemy(tgt) and not tgt:IsMagicImmune() and not (tgt.IsHexed and tgt:IsHexed()) then
+            bot:Action_UseAbilityOnEntity(hex, tgt)
+            CC.RegisterDisable(bot, tgt, "hex", 2.8, 0.0)
+            return true
+        end
+    end
+    if blood and isInFight(bot) then
+        local tgt = TB.SelectBestTarget(bot, 900)
+        if U.IsValidEnemy(tgt) and not tgt:IsMagicImmune() and not (tgt.IsSilenced and tgt:IsSilenced()) then
+            bot:Action_UseAbilityOnEntity(blood, tgt)
+            return true
+        end
+    end
+
+    -- 2. Refresher Orb: Double BKB + Double Requiem reset in major 5v5 fights!
+    if refresh and req and (req.GetLevel and req:GetLevel() > 0) and (not req:IsFullyCastable())
+        and #enemies >= 2 and (bot:GetMana() or 0) >= 520 and hpPct >= 0.35 then
+        bot:Action_UseAbility(refresh)
+        return true
+    end
+
+    -- 3. Eul's / Wind Waker -> Walk Underneath -> Exact Timed Requiem (Arcane Blink aware!)
+    local reqCastPt = (bot.HasModifier and bot:HasModifier("modifier_item_arcane_blink_buff")) and 0.92 or 1.67
     if req and req:IsFullyCastable() then
         for i = 1, #enemies do
             local e = enemies[i]
             local isBanished, rem, wakeLoc = CC.GetBanishWakeUpTiming(team, e)
-            if isBanished and wakeLoc and U.Dist2D(bLoc, wakeLoc) <= 650 then
-                if U.Dist2D(bLoc, wakeLoc) > 90 and rem > 1.75 then
-                    bot:Action_MoveToLocation(wakeLoc)
+            if isBanished and wakeLoc and U.Dist2D(bLoc, wakeLoc) <= 1150 then
+                local dW = U.Dist2D(bLoc, wakeLoc)
+                if dW > 90 and rem > reqCastPt + 0.08 then
+                    if blink and dW > 380 and dW <= 1150 then
+                        bot:Action_UseAbilityOnLocation(blink, wakeLoc)
+                    else
+                        bot:Action_MoveToLocation(wakeLoc)
+                    end
                     return true
-                elseif rem <= 1.75 and rem >= 1.25 then
+                elseif rem <= reqCastPt + 0.10 and rem >= reqCastPt - 0.35 then
                     local steps = {}
-                    local bkb = U.FindActiveItem(bot, "item_black_king_bar")
-                    if bkb then table.insert(steps, { bkb, "no_target" }) end
+                    if bkb and not bot:IsMagicImmune() then table.insert(steps, { bkb, "no_target" }) end
                     table.insert(steps, { req, "no_target" })
                     return execSteps(bot, steps)
                 end
             end
         end
 
-        -- Trigger Eul's setup on isolated target when Requiem is ready!
+        -- 4. Multi-Hero Blink -> BKB -> Requiem Cluster Bomb (2+ enemies!)
+        if blink and isInFight(bot) and hpPct >= 0.55 then
+            local clLoc, clCnt = findHeroCluster(bot, enemies, 1150, 400)
+            if clLoc and clCnt >= 2 and U.Dist2D(bLoc, clLoc) >= 200 then
+                local steps = {}
+                if bkb and not bot:IsMagicImmune() then table.insert(steps, { bkb, "no_target" }) end
+                table.insert(steps, { blink, "location", clLoc })
+                table.insert(steps, { req, "no_target" })
+                return execSteps(bot, steps)
+            end
+        end
+
+        -- 5. Trigger Eul's / Wind Waker setup on isolated target when Requiem is ready!
         if euls and isInFight(bot) then
             local target = TB.SelectBestTarget(bot, 575)
             if U.IsValidEnemy(target) and not target:IsMagicImmune()
@@ -773,21 +857,42 @@ overrides["npc_dota_hero_nevermore"] = function(bot, enemies, fight)
         end
     end
 
-    -- 2. Distance-Matched Shadowraze Spacing (only cast when facing target at exact band!)
+    -- 6. Feast of Souls (`nevermore_frenzy`) during active combat DPS!
+    if frenzy and frenzy:IsFullyCastable() and isInFight(bot) and #enemies >= 1 then
+        local target = TB.SelectBestTarget(bot, 680)
+        if U.IsValidEnemy(target) then
+            bot:Action_UseAbility(frenzy)
+            return true
+        end
+    end
+
+    -- 7. Strict-Facing Multi-Target & Single-Target Shadowraze (Action_MoveDirectly + 9-deg facing!)
     if #enemies >= 1 and (isInFight(bot) or bot:GetActiveMode() == BOT_MODE_LANING) then
-        local target = TB.SelectBestTarget(bot, 850)
-        if U.IsValidEnemy(target) and not target:IsMagicImmune()
-            and bot:IsFacingLocation(target:GetLocation(), 25) then
+        local razes = { [1] = raze1, [2] = raze2, [3] = raze3 }
+        local rDists = { [1] = 200, [2] = 450, [3] = 700 }
+        local target = TB.SelectBestTarget(bot, 880)
+        if U.IsValidEnemy(target) and not target:IsMagicImmune() then
+            local tLoc = target:GetLocation()
             local d = GetUnitToUnitDistance(bot, target)
-            if raze1 and raze1:IsFullyCastable() and d <= 360 then
-                bot:Action_UseAbility(raze1)
-                return true
-            elseif raze2 and raze2:IsFullyCastable() and d >= 280 and d <= 620 then
-                bot:Action_UseAbility(raze2)
-                return true
-            elseif raze3 and raze3:IsFullyCastable() and d >= 530 and d <= 860 then
-                bot:Action_UseAbility(raze3)
-                return true
+            local chosenIdx = nil
+            for idx = 1, 3 do
+                if razes[idx] and razes[idx]:IsFullyCastable() and math.abs(d - rDists[idx]) <= 220 then
+                    chosenIdx = idx
+                    break
+                end
+            end
+            if chosenIdx then
+                if bot:IsFacingLocation(tLoc, 9.0) then
+                    bot:Action_UseAbility(razes[chosenIdx])
+                    return true
+                elseif bot.Action_MoveDirectly then
+                    local dx, dy = tLoc.x - bLoc.x, tLoc.y - bLoc.y
+                    local len = math.sqrt(dx * dx + dy * dy)
+                    if len > 1 then
+                        bot:Action_MoveDirectly(Vector(bLoc.x + dx / len * 75, bLoc.y + dy / len * 75, bLoc.z or 128))
+                        return true
+                    end
+                end
             end
         end
     end
