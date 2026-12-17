@@ -62,8 +62,12 @@ local function findAnyItem(unit, itemName)
     return nil
 end
 
+-- Valve wraps bot handles in Lua proxy tables (type == "table"), not userdata.
+-- Only offline unit tests set rawget(obj, "_immortalMock") == true.
 local function isEnemyLiveUserdata(unit, obj)
-    if type(obj) ~= "userdata" then return false end
+    if type(obj) == "table" and rawget(obj, "_immortalMock") == true then
+        return false
+    end
     local myTeam = GetTeam and GetTeam() or nil
     if myTeam and unit and unit.GetTeam and unit:GetTeam() ~= myTeam then
         return true
@@ -73,7 +77,7 @@ end
 
 local function isItemReady(item, ownerUnit)
     if not item then return false end
-    -- Valve forbids IsFullyCastable / GetCooldownTimeRemaining on enemy userdata items;
+    -- Valve forbids IsFullyCastable / GetCooldownTimeRemaining on enemy items;
     -- assume observed enemy combat item is ready unless tracked on CD elsewhere.
     if isEnemyLiveUserdata(ownerUnit, item) then return true end
     if item.IsFullyCastable then

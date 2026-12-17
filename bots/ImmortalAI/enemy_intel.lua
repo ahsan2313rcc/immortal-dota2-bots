@@ -268,12 +268,16 @@ local function estimateDefaultCd(abName, isUlt)
     return 14
 end
 
-local function isLiveEngineUserdata(obj)
-    return type(obj) == "userdata"
+-- Valve's Dota 2 bot sandbox wraps C++ handles as Lua proxy TABLES (not userdata!),
+-- so checking `type(obj) == "userdata"` is FALSE in live Dota 2!
+-- Only offline unit tests explicitly tag mocks with rawget(obj, "_immortalMock") == true.
+-- On live Dota 2 servers this is ALWAYS false, guaranteeing ZERO teammate-only C++ errors!
+local function isOfflineUnitTestMock(obj)
+    return type(obj) == "table" and rawget(obj, "_immortalMock") == true
 end
 
 local function readCooldownRemaining(ab)
-    if not ab or isLiveEngineUserdata(ab) then return 0 end
+    if not isOfflineUnitTestMock(ab) then return 0 end
     if ab.GetCooldownTimeRemaining then
         local ok, rem = pcall(ab.GetCooldownTimeRemaining, ab)
         if ok and type(rem) == "number" and rem > 0 then
@@ -284,7 +288,7 @@ local function readCooldownRemaining(ab)
 end
 
 local function readMaxCooldown(ab, abName, isUlt)
-    if ab and (not isLiveEngineUserdata(ab)) and ab.GetCooldown then
+    if isOfflineUnitTestMock(ab) and ab.GetCooldown then
         local ok, cd = pcall(ab.GetCooldown, ab)
         if ok and type(cd) == "number" and cd > 0 then
             return cd
@@ -312,9 +316,10 @@ local function observeAbilityOrItem(rec, ab, now, isItem)
     local prev = rec.abilities[name]
     local readyAt = (prev and prev.readyAt and prev.readyAt > now) and prev.readyAt or now
 
-    -- On live Dota 2 servers (userdata), NEVER call teammate-only IsCooldownReady / GetCooldownTimeRemaining
-    -- on enemy abilities (Signals A-E track enemy casts, modifiers, blink jumps & ally debuffs legally!).
-    if not isLiveEngineUserdata(ab) then
+    -- On live Dota 2 servers (table proxy or userdata), NEVER call teammate-only
+    -- IsCooldownReady / GetCooldownTimeRemaining / GetCooldown on enemy abilities!
+    -- Signals A-E track enemy casts, modifiers, blink jumps, HP damage & ally debuffs legally.
+    if isOfflineUnitTestMock(ab) then
         local cdReady = true
         if ab.IsCooldownReady then
             cdReady = ab:IsCooldownReady() and true or false
@@ -628,7 +633,7 @@ function EI.Update(team, forceRefresh)
                         tDmg = now - rec.lastDamagedAt
                     end
                 end
-                if (not isLiveEngineUserdata(e)) and e.TimeSinceDamagedByAnyHero then
+                if isOfflineUnitTestMock(e) and e.TimeSinceDamagedByAnyHero then
                     local mockTdmg = e:TimeSinceDamagedByAnyHero() or 99
                     if mockTdmg >= 0 and mockTdmg < tDmg then tDmg = mockTdmg end
                 end

@@ -3141,6 +3141,43 @@ Mock.world.currentBot = allySup4
 local tradeDes, tradePlan = TD.EvaluateDefense(allySup4, LANE_TOP, 0.60, 4)
 assertTrue(tradeDes <= 0.10 and tradePlan ~= nil and tradePlan.kind == "give_up_t1",
     "Pro Objective Trading abandons outnumbered Offlane T1 vs 4 enemies when team cannot rally")
+
+-- 11. Valve Lua-Table-Proxy Safety: live Dota 2 wraps C++ handles as Lua TABLES (without _immortalMock)!
+--     Verify ZERO calls to GetCooldown, IsCooldownReady, GetCooldownTimeRemaining, IsFullyCastable, TimeSinceDamagedByAnyHero!
+local EI = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+local CM = require(GetScriptDirectory() .. "/ImmortalAI/combat_math")
+EI.ResetForTest()
+local forbiddenCalls = 0
+local liveEnemyAb = Mock.NewAbility({ name = "warlock_rain_of_chaos", level = 2, isUltimate = true })
+liveEnemyAb._immortalMock = nil -- simulates Valve's real live Lua proxy table!
+liveEnemyAb.GetCooldown = function() forbiddenCalls = forbiddenCalls + 1; return 165 end
+liveEnemyAb.IsCooldownReady = function() forbiddenCalls = forbiddenCalls + 1; return true end
+liveEnemyAb.GetCooldownTimeRemaining = function() forbiddenCalls = forbiddenCalls + 1; return 0 end
+liveEnemyAb.IsFullyCastable = function() forbiddenCalls = forbiddenCalls + 1; return true end
+
+local liveEnemyBlink = Mock.NewAbility({ name = "item_blink", isItem = true })
+liveEnemyBlink._immortalMock = nil
+liveEnemyBlink.GetCooldown = function() forbiddenCalls = forbiddenCalls + 1; return 15 end
+liveEnemyBlink.IsCooldownReady = function() forbiddenCalls = forbiddenCalls + 1; return true end
+liveEnemyBlink.GetCooldownTimeRemaining = function() forbiddenCalls = forbiddenCalls + 1; return 0 end
+liveEnemyBlink.IsFullyCastable = function() forbiddenCalls = forbiddenCalls + 1; return true end
+
+local liveEnemyWarlock = Mock.NewUnit({
+    name = "npc_dota_hero_warlock", team = TEAM_DIRE, pid = 9, level = 12,
+    hp = 1100, maxHp = 1100, loc = Vector(1180, -1216, 0), canBeSeen = true,
+    abilities = { liveEnemyAb }, items = { [0] = liveEnemyBlink },
+})
+liveEnemyWarlock._immortalMock = nil
+liveEnemyWarlock.TimeSinceDamagedByAnyHero = function() forbiddenCalls = forbiddenCalls + 1; return 1.0 end
+
+Mock.world.currentBot = allyMid
+Mock.world.heroes = { allyMid, liveEnemyWarlock }
+Mock.world.dotaTime = 1300; Mock.world.gameTime = 1300
+EI.Update(TEAM_RADIANT, true)
+CM.EstimateUnitBurst(liveEnemyWarlock, allyMid, 2.5)
+CM.EstimateEnemySurvivalHP(liveEnemyWarlock, {}, 2.5)
+assertTrue(forbiddenCalls == 0,
+    "Zero teammate-only C++ calls on live Dota 2 enemy Lua table proxies (Warlock GetCooldown/IsCooldownReady/GetCooldownTimeRemaining/TimeSinceDamaged)")
 end)()
 
 print(string.format("\n========================================"))

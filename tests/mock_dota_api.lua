@@ -406,6 +406,7 @@ end
 --------------------------------------------------------------------------------
 function Mock.NewAbility(opts)
     local a = {
+        _immortalMock = true,
         _name = opts.name or "generic_spell",
         _level = opts.level or 1,
         _maxLevel = opts.maxLevel or 4,
@@ -471,6 +472,7 @@ end
 --------------------------------------------------------------------------------
 function Mock.NewUnit(opts)
     local u = {
+        _immortalMock = true,
         _name = opts.name or "npc_dota_hero_sven",
         _team = opts.team or TEAM_RADIANT,
         _pid = opts.pid or 0,
