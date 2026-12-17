@@ -1631,11 +1631,20 @@ local bkbCarrier = Mock.NewUnit({
 })
 Mock.world.heroes = { magnus, bkbCarrier }
 EI.Update(TEAM_RADIANT, true)
-local didFake1, fakeKind1 = CO.TryCancelWhiffOrPumpFake(magnus)
-assertTrue(didFake1 and fakeKind1 == "pump_fake_magnataur_reverse_polarity",
-    "CombatOptimizer intentionally pump-fakes Magnus RP once to bait enemy ready BKB")
-local didFake2 = CO.TryCancelWhiffOrPumpFake(magnus)
-assertTrue(not didFake2, "CombatOptimizer does NOT loop pump-fakes (commits real RP on follow-up cast)")
+local didFakeUlt = CO.TryCancelWhiffOrPumpFake(magnus)
+assertTrue(not didFakeUlt, "CombatOptimizer NEVER aborts teamfight ultimates (Magnus RP) via pump-fake")
+local linaPF = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 2, hp = 1400, maxHp = 1500,
+    loc = Vector(100, 0, 128),
+    activeAbility = Mock.NewAbility({ name = "lina_light_strike_array", level = 4, isUltimate = false }),
+})
+linaPF._casting = true
+Mock.world.heroes = { linaPF, bkbCarrier }
+local didFake1, fakeKind1 = CO.TryCancelWhiffOrPumpFake(linaPF)
+assertTrue(didFake1 and fakeKind1 == "pump_fake_lina_light_strike_array",
+    "CombatOptimizer pump-fakes 1v1 non-ultimate Lina Light Strike Array once to bait enemy ready BKB")
+local didFake2 = CO.TryCancelWhiffOrPumpFake(linaPF)
+assertTrue(not didFake2, "CombatOptimizer does NOT loop pump-fakes (commits real spell on follow-up cast)")
 
 -- 7. Lane Ranged-Creep Spell Secure during BOT_MODE_LANING!
 local midLina = Mock.NewUnit({
@@ -2293,8 +2302,8 @@ end
 assertTrue(all15Flagged, "All 15 extended heroes are registered in HM.IsMasteredHero")
 
 local _, voidDraftBd = Draft.ScoreCandidate({ cand = "npc_dota_hero_faceless_void", posIndex = 1 })
-assertTrue(voidDraftBd and voidDraftBd.mastery == 1.6,
-    "Draft engine awards +1.6 mastery comfort bonus to newly mastered heroes in natural role")
+assertTrue(voidDraftBd and voidDraftBd.mastery == 0,
+    "Draft engine removes static 21-hero mastery bias so all 129 heroes draft on counters & lane synergy")
 
 Mock.world.dotaTime = 1800
 MS.GetState(TEAM_RADIANT).posture = "EVEN"
@@ -3879,6 +3888,99 @@ _G.GetItemComponents = origGetItemComp
 _G.GetItemCost = origGetItemCost
 _G.GetCourierState = origGetCourierState
 RV.ResetCache()
+end)()
+
+--------------------------------------------------------------------------------
+-- 36. v2.5 Clean Core Scaling, Full-Roster Draft Diversity & Spell-Cast Safety
+--------------------------------------------------------------------------------
+print("\n[36] Testing v2.5 Core Scaling, Draft Diversity & Spell-Cast Execution Fixes")
+;(function()
+local Version = require(GetScriptDirectory() .. "/FunLib/version")
+local AI      = require(GetScriptDirectory() .. "/ImmortalAI/adaptive_items")
+local DE      = require(GetScriptDirectory() .. "/ImmortalAI/draft_engine")
+local CO      = require(GetScriptDirectory() .. "/ImmortalAI/combat_optimizer")
+local CMM     = require(GetScriptDirectory() .. "/ImmortalAI/combat_modes")
+local EI      = require(GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+AI.ResetForTest()
+EI.ResetForTest()
+CMM.ResetForTest()
+
+-- 1. Version bumped cleanly to v2.5 (7.42a)
+assertEq(Version.number, "v2.5 (7.42a)", "Version.number is bumped to v2.5 (7.42a)")
+
+-- 2. Zero small-item bloat: strict max-1 off-build lane item cap & 13:00/4200 NW core scaling protection
+Mock.world.dotaTime = 240
+Mock.world.gameTime = 330
+local carryNoBloat = Mock.NewUnit({
+    name = "npc_dota_hero_antimage", team = TEAM_RADIANT, pid = 0, gold = 500, netWorth = 2100,
+    hp = 480, maxHp = 700, mp = 200, maxMp = 300, loc = Vector(0, 0, 128),
+})
+carryNoBloat.purchaseListInReverseOrder = { "item_manta", "item_bfury", "item_power_treads" }
+carryNoBloat._immortalOffBuildLaneBuys = 1 -- already bought 1 off-build lane item
+carryNoBloat._immortalExtraConsumables = 2 -- already bought max 2 extra consumables
+local physBully = Mock.NewUnit({
+    name = "npc_dota_hero_viper", team = TEAM_DIRE, pid = 5, loc = Vector(500, 0, 128), canBeSeen = true,
+})
+Mock.world.heroes = { carryNoBloat, physBully }
+Mock.world.currentBot = carryNoBloat
+local noMoreSmall = AI.EvaluateProLaneSustain(carryNoBloat, 1, nil)
+assertTrue(noMoreSmall == nil, "EvaluateProLaneSustain stops buying off-build small items/consumables once cap is hit")
+
+-- Early AdaptPurchaseList (<13:00 / <4200 NW) does NOT delay Pos 1's 1st core Battle Fury!
+Mock.world.dotaTime = 540 -- 9:00
+local enemyPA = Mock.NewUnit({ name = "npc_dota_hero_phantom_assassin", team = TEAM_DIRE, pid = 5, canBeSeen = true })
+Mock.world.heroes = { carryNoBloat, enemyPA }
+EI.Update(TEAM_RADIANT, true)
+local tooEarlyAdapt = AI.AdaptPurchaseList(carryNoBloat, 1, false)
+assertTrue(tooEarlyAdapt == nil, "AdaptPurchaseList protects Pos 1 core scaling timings before 13:00 / 4200 NW")
+
+-- 3. Full-roster hero variety: SelectBestWithFuzz rotates across top 8 close candidates,
+--    while still deterministically locking dominant hard counters (#1 - #2 >= 4.5)!
+local closeCandidates = {
+    { name = "npc_dota_hero_phantom_assassin", score = 10.0 },
+    { name = "npc_dota_hero_juggernaut",       score = 9.5 },
+    { name = "npc_dota_hero_drow_ranger",      score = 9.0 },
+    { name = "npc_dota_hero_slark",            score = 8.5 },
+    { name = "npc_dota_hero_morphling",        score = 8.0 },
+    { name = "npc_dota_hero_terrorblade",      score = 7.5 },
+    { name = "npc_dota_hero_weaver",           score = 7.0 },
+    { name = "npc_dota_hero_medusa",           score = 6.8 },
+}
+local picked6th = DE.SelectBestWithFuzz(closeCandidates, function(_, maxW) return maxW end)
+assertEq(picked6th, "npc_dota_hero_medusa",
+    "SelectBestWithFuzz can sample up to #8 close viable candidate for rich full-roster variety")
+local hardCounterBoard = {
+    { name = "npc_dota_hero_earthshaker", score = 16.0 },
+    { name = "npc_dota_hero_lion",        score = 10.5 },
+}
+local lockedCounter = DE.SelectBestWithFuzz(hardCounterBoard, function(_, maxW) return maxW end)
+assertEq(lockedCounter, "npc_dota_hero_earthshaker",
+    "SelectBestWithFuzz still locks dominant hard counter (#1 leads by >=4.5)")
+
+-- 4. Critical Valve Engine Fix: TryCancelWhiffOrPumpFake NEVER aborts a hero WALKING into cast range
+--    (`IsUsingAbility() == true` while `IsCastingAbility() == false`)!
+local walkingLina = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, hp = 900, maxHp = 1000,
+    loc = Vector(0, 0, 128), isCasting = false,
+    activeAbility = Mock.NewAbility({ name = "lina_light_strike_array", level = 4 }),
+})
+walkingLina.IsUsingAbility = function() return true end
+Mock.world.heroes = { walkingLina } -- enemy is slightly further away while walking into cast range!
+local abortedWalk = CO.TryCancelWhiffOrPumpFake(walkingLina)
+assertTrue(not abortedWalk, "TryCancelWhiffOrPumpFake NEVER cancels a hero walking into cast range (IsUsingAbility ~= IsCastingAbility)")
+
+-- 5. ExecuteAttackOrTeamfight NEVER interrupts an active spell cast!
+local moveCalled = false
+local castingHero = Mock.NewUnit({
+    name = "npc_dota_hero_tidehunter", team = TEAM_RADIANT, pid = 2, hp = 1500, maxHp = 1800,
+    loc = Vector(0, 0, 128),
+})
+castingHero._casting = true
+castingHero.Action_MoveToLocation = function() moveCalled = true end
+castingHero.Action_AttackUnit = function() moveCalled = true end
+local enemyTarget = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 5, loc = Vector(300, 0, 128), canBeSeen = true })
+CMM.ExecuteAttackOrTeamfight(castingHero, { mode = "teamfight", target = enemyTarget, moveLoc = enemyTarget:GetLocation() })
+assertTrue(not moveCalled, "ExecuteAttackOrTeamfight never overrides an active spell cast with move/attack")
 end)()
 
 print(string.format("\n========================================"))

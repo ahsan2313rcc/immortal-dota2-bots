@@ -76,9 +76,9 @@ GAMEMODE_TURBO = 23
 --==============================================================================
 
 -- Upper bound threshold for considering a hero a good fit for a position
-local ROLE_WEIGHT_THRESHOLD = 50
--- Only pick top-k by role weight when building the pool
-local ROLE_LIST_TOP_K_LIMIT = 35
+local ROLE_WEIGHT_THRESHOLD = 35
+-- Allow full viable hero pool per role (up to 55 heroes) so DraftEngine can counter-pick across the entire roster!
+local ROLE_LIST_TOP_K_LIMIT = 55
 
 -- Default weak-hero cap per-team (can override via Customize.Weak_Hero_Cap)
 local DEFAULT_WEAK_HERO_CAP = 1
@@ -176,42 +176,39 @@ local function ShouldPickDurableOrOtherSupports(name, position, minCount)
 	       or (Role.IsDisabler(name) or Role.IsHealer(name) or Role.IsInitiator(name))
 end
 
--- Build a weighted/screened list for a position, then cut to top-k
+-- Build a full viable hero pool for each position (Pos 1..5) so DraftEngine can
+-- counter-pick & build lane synergy across the ENTIRE 129-hero roster instead of
+-- repeating the same ~12 durable/stunner heroes!
 local function GetPositionedPool(heroPosMap, position)
     local heroList = {}
-	-- Pick from weighted options for the pos first.
     for heroName, roleWeights in pairs(heroPosMap) do
-        local weight = roleWeights[position]
-        if weight > RandomInt(5, ROLE_WEIGHT_THRESHOLD) then
-			if not Utils.HasValue(WeakHeroes, heroName) or RandomInt(1, 10) > 7 then
-				table.insert(heroList, {name = heroName, weight = weight})
-			end
+        local weight = roleWeights[position] or 0
+        if weight >= 25 then
+            if not Utils.HasValue(WeakHeroes, heroName) or RandomInt(1, 10) > 6 then
+                table.insert(heroList, { name = heroName, weight = weight })
+            end
         end
     end
+    -- Sort primarily by role viability with light jitter so the full viable pool is represented
     table.sort(heroList, function(a, b) return a.weight > b.weight end)
 
     local sortedHeroNames = {}
     for _, hero in ipairs(heroList) do
-		local name = hero.name
-		if countDurableHeroes[position] == nil then countDurableHeroes[position] = 0 end
-		if (position == 1 and ShouldPickDurableOrOtherCores(name, position, 6))
-		or (position == 2 and ShouldPickDurableOrOtherCores(name, position, 6))
-		or (position == 3 and (not Role.IsRanged(name) or hero.weight > 50) and ShouldPickDurableOrOtherInitiator(name, position, 6))
-		or (position == 4 and Role.IsSupport(name) and ShouldPickDurableOrOtherSupports(name, position, 4))
-		or (position == 5 and Role.IsSupport(name) and (Role.IsRanged(name) or hero.weight >= 60) and (Role.IsDisabler(name) or Role.IsHealer(name) or Role.IsInitiator(name)))
-		then
-			table.insert(sortedHeroNames, name)
-			countDurableHeroes[position] = countDurableHeroes[position] + 1
-			if #sortedHeroNames >= ROLE_LIST_TOP_K_LIMIT then
-				return sortedHeroNames
-			end
-		end
+        table.insert(sortedHeroNames, hero.name)
+        if #sortedHeroNames >= ROLE_LIST_TOP_K_LIMIT then
+            return sortedHeroNames
+        end
     end
 
-	-- In case pool is small (rare), re-merge another pass
-	if #sortedHeroNames < 6 then
-		sortedHeroNames = Utils.CombineTablesUnique(sortedHeroNames, GetPositionedPool(heroPosMap, position))
-	end
+    -- Fallback: include any hero with weight >= 15 if pool is still small
+    if #sortedHeroNames < 12 then
+        for heroName, roleWeights in pairs(heroPosMap) do
+            if (roleWeights[position] or 0) >= 15 and not Utils.HasValue(sortedHeroNames, heroName) then
+                table.insert(sortedHeroNames, heroName)
+                if #sortedHeroNames >= ROLE_LIST_TOP_K_LIMIT then break end
+            end
+        end
+    end
     return sortedHeroNames
 end
 

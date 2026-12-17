@@ -8301,11 +8301,12 @@ function AbilityUsageThink()
 		local okCombo, usedCombo = pcall(ImmortalCombos.Think, bot)
 		if okCombo and usedCombo then return end
 	end
-	if ImmortalOpt and ImmortalOpt.OptimizeCombatAndFarmSpells and not J.IsNoAbilityIllution(bot) then
-		local okFarmAb, usedFarmAb = pcall(ImmortalOpt.OptimizeCombatAndFarmSpells, bot)
-		if okFarmAb and usedFarmAb then return end
-	end
 	if BotBuild ~= nil and not J.IsNoAbilityIllution(bot) then BotBuild.SkillsComplement() end
+	if ImmortalOpt and ImmortalOpt.OptimizeCombatAndFarmSpells and not J.IsNoAbilityIllution(bot) then
+		if not bot:IsUsingAbility() and not bot:IsCastingAbility() and not bot:IsChanneling() then
+			pcall(ImmortalOpt.OptimizeCombatAndFarmSpells, bot)
+		end
+	end
 end
 
 function BuybackUsageThink()

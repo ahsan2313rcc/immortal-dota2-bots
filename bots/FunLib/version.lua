@@ -1,7 +1,7 @@
 --[[ ImmortalAI Version Metadata ]]
 local ____exports = {}
-____exports.number = "v2.0 (7.42a)"
+____exports.number = "v2.5 (7.42a)"
 ____exports.recentChangeLogs = {
-    "129 Per-Hero Role Playstyle Profiles + Adaptive Itemization + Rigorous EV Engine"
+    "v2.5: Clean Core Item Scaling + Spectator Quickbuy Plan + Full 129-Hero Counter Drafting + Spell/Attack Execution Fixes + Wards/Dust/Smoke & Combine Self-Healer"
 }
 return ____exports

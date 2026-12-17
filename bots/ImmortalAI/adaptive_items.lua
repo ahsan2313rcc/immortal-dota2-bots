@@ -520,8 +520,11 @@ function AI.AdaptPurchaseList(bot, posRole, force)
         AI.SyncRoleBuildIfOffRole(bot, posRole)
     end
 
-    -- Wait until post-starting-items (~7:30+) unless forced (e.g. unit tests)
-    if not force and now < 7.5 * 60 then
+    -- Protect core scaling timings! Wait until after 1st core timing (~13:00+ and >=4200 NW for cores,
+    -- or 11:00+ for supports) unless forced (e.g. unit tests) so bots NEVER delay Boots + 1st core!
+    local nw = (bot.GetNetWorth and bot:GetNetWorth()) or 0
+    local minAdaptTime = (posRole and posRole >= 4) and (11.0 * 60) or (13.0 * 60)
+    if not force and (now < minAdaptTime or ((posRole or 3) <= 3 and nw < 4200)) then
         return nil
     end
 
@@ -532,13 +535,14 @@ function AI.AdaptPurchaseList(bot, posRole, force)
         botState[bKey] = st
     end
 
-    if not force and (now - st.lastEval) < 12.0 then
+    if not force and (now - st.lastEval) < 18.0 then
         return nil
     end
     st.lastEval = now
 
-    -- Allow up to 4 adaptive game-condition & counter injections across early->mid->late!
-    local maxAdapt = 4
+    -- Cap adaptive counter injections to at most 2 high-impact counter items per game so core
+    -- scaling progression is never bloated or derailed!
+    local maxAdapt = 2
     if st.count >= maxAdapt then
         return nil
     end
@@ -564,10 +568,13 @@ function AI.AdaptPurchaseList(bot, posRole, force)
                 end
             end
 
-            -- Insert cleanly BEHIND any active in-progress item (never overwrite rev[#rev] mid-purchase!)
+            -- Insert cleanly BEHIND any active in-progress item AND behind early core scaling items
+            -- (before 20:00, place behind top 2 queued items if >=3 remain so 1st core is NEVER delayed!)
             local hasActiveTop = (bot.currBuyingItemInPurchaseList ~= nil and rev[#rev] == bot.currBuyingItemInPurchaseList)
             local insertIdx = hasActiveTop and #rev or (#rev + 1)
-            if now < 15 * 60 and #rev >= 2 then
+            if (not force) and now < 20 * 60 and #rev >= 3 then
+                insertIdx = math.min(insertIdx, #rev - 1)
+            elseif now < 15 * 60 and #rev >= 2 then
                 insertIdx = math.min(insertIdx, #rev)
             end
             table.insert(rev, insertIdx, pick.item)
@@ -587,20 +594,19 @@ function AI.AdaptPurchaseList(bot, posRole, force)
 end
 
 --------------------------------------------------------------------------------
--- 5. Pro Lane Sustain Itemization (NOT Just Salves!)
---    Mimics pro Dota 2 players in laning (0-11 min):
---      1. Build-Path Sustain Acceleration: checks what the hero ALREADY plans
---         to build in `purchaseListInReverseOrder` (using live recipe_verifier)
---         and buys its sustain component EARLY (Ring of Health, Helm of Iron
---         Will, Ring of Regen, Morbid Mask, Ring of Protection, Sobi Mask).
---      2. Matchup Lane Mitigation (auto-sold later when slots fill!):
---         - Vs Spell Spam in lane -> Magic Stick (200g) & Infused Raindrop (225g @ 3m+)
---         - Vs Physical Harass    -> Ring of Protection (+2 armor, 175g)
---         - Persistent Chip       -> Ring of Regen (175g) on Pos 3/4/5
---      3. Smart Consumables (fallback, NOT Salve spam):
---         - Tango (90g) for chip harass (<74% HP)
---         - Healing Salve (110g) ONLY for emergency low HP (<38% HP)
---         - Clarity (50g) for low mana (<28% MP)
+-- 5. Pro Lane Sustain Itemization (Zero Small-Item Bloat!)
+--    Mimics pro Dota 2 players in laning (0-10 min) WITHOUT delaying core timings:
+--      1. Build-Path Sustain Acceleration (ZERO wasted gold!): checks the hero's
+--         next 3 planned items in `purchaseListInReverseOrder` and buys their own
+--         sustain component early (Ring of Health, Helm of Iron Will, Ring of Regen,
+--         Morbid Mask, Ring of Protection, Sobi Mask).
+--      2. Strict Off-Build Lane Mitigation Cap: at most ONE cheap matchup item
+--         (<= 225g) per game — Magic Stick vs true spell-spammers (ONLY if Wand/Stick
+--         is NOT already queued!) OR Raindrop vs magic burst OR Ring of Protection
+--         on Pos 3/4/5 vs physical bullies. Pos 1/2 carries NEVER buy random off-build
+--         rings that delay Boots / Battle Fury / Maelstrom!
+--      3. Smart Consumable Cap: max 2 extra lane consumables total (emergency Salve
+--         <35% HP or 1 extra Tango <60% HP before 6:30) — NO endless consumable drain!
 --
 -- Returns: nil OR { item = string, reason = string, isBuildPath = bool, isSecret = bool }
 --------------------------------------------------------------------------------
@@ -626,12 +632,12 @@ local PHYSICAL_HARASS_LANERS = setOf({
 -- Ordered by lane sustain impact when already present in the hero's upcoming build
 local BUILD_PATH_SUSTAIN_PARTS = {
     { item = "item_ring_of_health",     kind = "hp",    maxHpPct = 0.78, secret = true  },
-    { item = "item_helm_of_iron_will",  kind = "hp",    maxHpPct = 0.80, secret = false },
-    { item = "item_ring_of_regen",      kind = "hp",    maxHpPct = 0.80, secret = false },
-    { item = "item_lifesteal",          kind = "hp",    maxHpPct = 0.76, secret = false },
-    { item = "item_ring_of_protection", kind = "armor", maxHpPct = 0.84, secret = false },
-    { item = "item_sobi_mask",          kind = "mp",    maxMpPct = 0.45, secret = false },
-    { item = "item_ring_of_basilius",   kind = "mp",    maxMpPct = 0.45, secret = false },
+    { item = "item_helm_of_iron_will",  kind = "hp",    maxHpPct = 0.78, secret = false },
+    { item = "item_ring_of_regen",      kind = "hp",    maxHpPct = 0.76, secret = false },
+    { item = "item_lifesteal",          kind = "hp",    maxHpPct = 0.74, secret = false },
+    { item = "item_ring_of_protection", kind = "armor", maxHpPct = 0.76, secret = false },
+    { item = "item_sobi_mask",          kind = "mp",    maxMpPct = 0.40, secret = false },
+    { item = "item_ring_of_basilius",   kind = "mp",    maxMpPct = 0.40, secret = false },
 }
 
 local function safeCost(itemName)
@@ -667,9 +673,9 @@ local function collectUpcomingBasicComponents(bot, staticItemTable)
     if not rev or #rev == 0 then return needed end
 
     local okRV, RV = pcall(require, GetScriptDirectory() .. "/ImmortalAI/recipe_verifier")
-    -- Scan next 5 upcoming items (from top of reverse list downward)
+    -- Scan ONLY next 3 upcoming items so we accelerate immediate build path, not 35-min luxury items!
     local startIdx = #rev
-    local endIdx = math.max(1, #rev - 4)
+    local endIdx = math.max(1, #rev - 2)
     for i = startIdx, endIdx, -1 do
         local target = rev[i]
         if target then
@@ -717,7 +723,7 @@ function AI.EvaluateProLaneSustain(bot, posRole, staticItemTable)
         end
     end
 
-    -- 1. PRO BUILD-PATH SUSTAIN ACCELERATION (Zero wasted gold — buys sustain part from our own future build!)
+    -- 1. PRO BUILD-PATH SUSTAIN ACCELERATION (Zero wasted gold — buys sustain part from our own next 3 items!)
     local upcomingParts = collectUpcomingBasicComponents(bot, staticItemTable)
     for i = 1, #BUILD_PATH_SUSTAIN_PARTS do
         local spec = BUILD_PATH_SUSTAIN_PARTS[i]
@@ -747,74 +753,78 @@ function AI.EvaluateProLaneSustain(bot, posRole, staticItemTable)
         end
     end
 
-    -- 2. MATCHUP-DRIVEN PRO LANE MITIGATION (Sellable later when slots fill!)
-    -- 2a. Magic Stick vs spell spammers in lane (200g -> huge burst HP/MP!)
-    if hasSpellSpammer and not ownsAnySlot(bot, "item_magic_stick") and not ownsAnySlot(bot, "item_magic_wand") then
-        local c = safeCost("item_magic_stick")
-        if gold >= c and hpPct < 0.85 then
-            return { item = "item_magic_stick", reason = "lane_counter_spell_spam_stick", isBuildPath = false, isSecret = false }
+    -- 2. STRICTLY CAPPED MATCHUP LANE MITIGATION (MAX 1 off-build small item per game!)
+    --    Never stack Stick + Raindrop + Ring of Protection + Ring of Regen off-build and stall scaling!
+    local offBuildUsed = bot._immortalOffBuildLaneBuys or 0
+    if offBuildUsed < 1 then
+        -- 2a. Magic Stick vs spell spammers in lane (ONLY if Magic Stick/Wand isn't already owned or queued!)
+        if hasSpellSpammer
+            and not ownsAnySlot(bot, "item_magic_stick")
+            and not ownsAnySlot(bot, "item_magic_wand")
+            and not upcomingParts["item_magic_stick"]
+            and not upcomingParts["item_magic_wand"]
+        then
+            local c = safeCost("item_magic_stick")
+            if gold >= c and hpPct < 0.78 then
+                return { item = "item_magic_stick", reason = "lane_counter_spell_spam_stick", isBuildPath = false, isSecret = false }
+            end
+        end
+
+        -- 2b. Infused Raindrop at 3:00+ vs spell harass / burst nukers (225g)
+        if hasSpellSpammer and now >= 180 and now <= 9 * 60 and not ownsAnySlot(bot, "item_infused_raindrop") then
+            local stockOk = true
+            if GetItemStockCount then
+                local okSt, cnt = pcall(GetItemStockCount, "item_infused_raindrop")
+                if okSt and type(cnt) == "number" and cnt <= 0 then stockOk = false end
+            end
+            if stockOk and gold >= safeCost("item_infused_raindrop") and hpPct < 0.72 then
+                return { item = "item_infused_raindrop", reason = "lane_counter_magic_raindrop", isBuildPath = false, isSecret = false }
+            end
+        end
+
+        -- 2c. Ring of Protection (+2 Armor, 175g) vs physical harass (only when genuinely pressured <70% HP;
+        --     never on Pos 2 mids who rush Bottle/Boots/Core!)
+        if hasPhysHarasser and (posRole or 3) ~= 2 and now <= 8 * 60
+            and not ownsAnySlot(bot, "item_ring_of_protection")
+            and not ownsAnySlot(bot, "item_buckler")
+            and not ownsAnySlot(bot, "item_vladmir")
+            and not ownsAnySlot(bot, "item_soul_ring")
+            and hpPct < 0.70 and gold >= safeCost("item_ring_of_protection") then
+            return { item = "item_ring_of_protection", reason = "lane_counter_physical_armor", isBuildPath = false, isSecret = false }
+        end
+
+        -- 2d. Ring of Regen (175g) ONLY on Pos 4/5 supports taking heavy harass (never delay Pos 1/2/3 core!)
+        local hasRegenItem = ownsAnySlot(bot, "item_ring_of_regen") or ownsAnySlot(bot, "item_ring_of_health")
+            or ownsAnySlot(bot, "item_headdress") or ownsAnySlot(bot, "item_helm_of_iron_will")
+            or ownsAnySlot(bot, "item_tranquil_boots") or hasBottleCharges
+        if (posRole == 4 or posRole == 5) and now >= 90 and now <= 7 * 60
+            and (not hasRegenItem) and hpPct < 0.62 and hpRegen <= 7.0 and gold >= safeCost("item_ring_of_regen") then
+            return { item = "item_ring_of_regen", reason = "lane_sustained_hp_regen", isBuildPath = false, isSecret = false }
         end
     end
 
-    -- 2b. Infused Raindrop at 3:00+ vs spell harass / burst nukers (225g)
-    if hasSpellSpammer and now >= 180 and now <= 10 * 60 and not ownsAnySlot(bot, "item_infused_raindrop") then
-        local stockOk = true
-        if GetItemStockCount then
-            local okSt, cnt = pcall(GetItemStockCount, "item_infused_raindrop")
-            if okSt and type(cnt) == "number" and cnt <= 0 then stockOk = false end
-        end
-        if stockOk and gold >= safeCost("item_infused_raindrop") and hpPct < 0.80 then
-            return { item = "item_infused_raindrop", reason = "lane_counter_magic_raindrop", isBuildPath = false, isSecret = false }
-        end
-    end
-
-    -- 2c. Ring of Protection (+2 Armor, 175g) vs physical/right-click lane harass (auto-sold later if not upgraded!)
-    if hasPhysHarasser and now <= 9 * 60
-        and not ownsAnySlot(bot, "item_ring_of_protection")
-        and not ownsAnySlot(bot, "item_buckler")
-        and not ownsAnySlot(bot, "item_vladmir")
-        and not ownsAnySlot(bot, "item_soul_ring")
-        and hpPct < 0.82 and gold >= safeCost("item_ring_of_protection") then
-        return { item = "item_ring_of_protection", reason = "lane_counter_physical_armor", isBuildPath = false, isSecret = false }
-    end
-
-    -- 2d. Ring of Regen (175g) on Pos 3/4/5 taking steady lane harass without regen item yet
-    local hasRegenItem = ownsAnySlot(bot, "item_ring_of_regen") or ownsAnySlot(bot, "item_ring_of_health")
-        or ownsAnySlot(bot, "item_headdress") or ownsAnySlot(bot, "item_helm_of_iron_will")
-        or ownsAnySlot(bot, "item_tranquil_boots") or hasBottleCharges
-    if (posRole == 3 or posRole == 4 or posRole == 5) and now >= 90 and now <= 8 * 60
-        and (not hasRegenItem) and hpPct < 0.68 and hpRegen <= 7.5 and gold >= safeCost("item_ring_of_regen") then
-        return { item = "item_ring_of_regen", reason = "lane_sustained_hp_regen", isBuildPath = false, isSecret = false }
-    end
-
-    -- 3. SMART CONSUMABLE FALLBACK (Tangos for chip; Salve ONLY for emergency <38% HP!)
+    -- 3. STRICTLY CAPPED CONSUMABLE FALLBACK (Max 2 extra lane consumables total — zero gold drain!)
     if hasBottleCharges then return nil end
+    local extraConsUsed = bot._immortalExtraConsumables or 0
+    if extraConsUsed >= 2 then return nil end
 
     local hasFlask = ownsAnySlot(bot, "item_flask")
     local hasTango = ownsAnySlot(bot, "item_tango")
-    local hasClarity = ownsAnySlot(bot, "item_clarity")
 
-    -- Emergency Salve ONLY when critically low (<38% HP) so bot doesn't waste 110g repeatedly on mild chip!
-    if hpPct < 0.38 and not hasFlask and hpRegen <= 12 and gold >= safeCost("item_flask") then
-        return { item = "item_flask", reason = "emergency_low_hp_salve", isBuildPath = false, isSecret = false }
+    -- Emergency Salve ONLY when critically low (<36% HP)
+    if now < 8.5 * 60 and hpPct < 0.36 and not hasFlask and hpRegen <= 11 and gold >= safeCost("item_flask") then
+        return { item = "item_flask", reason = "emergency_low_hp_salve", isBuildPath = false, isSecret = false, isConsumable = true }
     end
 
-    -- Gold-efficient Tango top-up for chip harass (<74% HP)
-    if now < 9 * 60 and hpPct < 0.74 and not hasTango and not hasFlask
+    -- Single extra Tango set ONLY for heavy early chip (<62% HP before 6:30)
+    if now < 6.5 * 60 and hpPct < 0.62 and not hasTango and not hasFlask
         and not (bot.HasModifier and bot:HasModifier("modifier_tango_heal"))
-        and hpRegen <= 9.5 and gold >= safeCost("item_tango") then
-        return { item = "item_tango", reason = "lane_chip_tango_sustain", isBuildPath = false, isSecret = false }
-    end
-
-    -- Clarity mana sustain when <28% MP
-    if now < 10 * 60 and mpPct < 0.28 and not hasClarity
-        and not (bot.HasModifier and bot:HasModifier("modifier_clarity_potion"))
-        and ((bot.GetMaxMana and bot:GetMaxMana()) or 300) >= 250
-        and gold >= safeCost("item_clarity") then
-        return { item = "item_clarity", reason = "lane_mana_clarity_sustain", isBuildPath = false, isSecret = false }
+        and hpRegen <= 8.5 and gold >= safeCost("item_tango") then
+        return { item = "item_tango", reason = "lane_chip_tango_sustain", isBuildPath = false, isSecret = false, isConsumable = true }
     end
 
     return nil
 end
 
 return AI
+

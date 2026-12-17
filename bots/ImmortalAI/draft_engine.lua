@@ -633,12 +633,12 @@ function DE.ScoreCandidate(ctx)
     ----------------------------------------------------------------------------
     -- 3. LANE STRENGTH & LANE PARTNER CHEMISTRY
     ----------------------------------------------------------------------------
-    -- 3A. Inherent Lane Power (especially critical for Pos 2/3/4/5)
+    -- 3A. Inherent Lane Power (balanced so strong laners help without locking out scaling carries!)
     if STRONG_LANERS[cand] then
-        local w = (posIndex == 1) and 1.2 or 2.2
+        local w = (posIndex == 1) and 0.6 or 1.2
         breakdown.lane = breakdown.lane + w
     elseif GREEDY_WEAK_LANERS[cand] then
-        local w = (posIndex == 1) and 0.6 or 1.8
+        local w = (posIndex == 1) and 0.3 or 1.1
         breakdown.lane = breakdown.lane - w
     end
 
@@ -653,49 +653,49 @@ function DE.ScoreCandidate(ctx)
         elseif candMelee and partnerMelee then
             -- Double-melee sidelane is weak unless one is a true melee lane bully
             if MELEE_LANE_BULLY_SUPPS[cand] or MELEE_LANE_BULLY_SUPPS[lanePartner] then
-                breakdown.lane = breakdown.lane - 0.6
+                breakdown.lane = breakdown.lane - 0.5
             else
-                breakdown.lane = breakdown.lane - 2.6
+                breakdown.lane = breakdown.lane - 2.4
             end
         else
             -- Double-ranged sidelane: decent poke if one has stun/slow, risky if zero CC
             if RELIABLE_STUNS[cand] or RELIABLE_STUNS[lanePartner] then
                 breakdown.lane = breakdown.lane + 0.5
             else
-                breakdown.lane = breakdown.lane - 1.2
+                breakdown.lane = breakdown.lane - 1.1
             end
         end
 
         -- Protect greedy carries with strong babysitters; avoid double-greedy lane!
         if GREEDY_WEAK_LANERS[lanePartner] then
             if BABYSIT_SUPPORTS[cand] or STRONG_LANERS[cand] then
-                breakdown.lane = breakdown.lane + 2.8
+                breakdown.lane = breakdown.lane + 2.6
             elseif GREEDY_WEAK_LANERS[cand] then
-                breakdown.lane = breakdown.lane - 3.4
+                breakdown.lane = breakdown.lane - 3.2
             end
         elseif GREEDY_WEAK_LANERS[cand] then
             if BABYSIT_SUPPORTS[lanePartner] or STRONG_LANERS[lanePartner] then
-                breakdown.lane = breakdown.lane + 1.6
+                breakdown.lane = breakdown.lane + 1.5
             else
-                breakdown.lane = breakdown.lane - 2.2
+                breakdown.lane = breakdown.lane - 2.0
             end
         end
 
         -- Kill-Lane Synergy (Aggressive Core + Setup Stun/Slow Support)
         if (KILL_LANE_CORES[cand] and KILL_LANE_SUPPORTS[lanePartner])
             or (KILL_LANE_SUPPORTS[cand] and KILL_LANE_CORES[lanePartner]) then
-            breakdown.lane = breakdown.lane + 2.4
+            breakdown.lane = breakdown.lane + 2.2
         end
 
         -- Ensure sidelane duo has at least 1 stun/root!
         if (not RELIABLE_STUNS[lanePartner]) and RELIABLE_STUNS[cand] then
-            breakdown.lane = breakdown.lane + 1.4
+            breakdown.lane = breakdown.lane + 1.2
         end
     end
 
     -- 3C. Sustain vs Enemy Poke Sidelane
     if enemyPokeCount > 0 and SUSTAIN_HEROES[cand] then
-        breakdown.lane = breakdown.lane + 2.0
+        breakdown.lane = breakdown.lane + 1.8
     end
 
     -- 3D. Mid 1v1 Matchup Protection (Pos 2)
@@ -704,104 +704,98 @@ function DE.ScoreCandidate(ctx)
             local eMid = enemyLaneOpponents[i].name
             if MID_DOMINATORS[eMid] then
                 if SAFE_WAVECLEAR_MIDS[cand] or STRONG_LANERS[cand] then
-                    breakdown.lane = breakdown.lane + 2.2
+                    breakdown.lane = breakdown.lane + 2.0
                 elseif GREEDY_WEAK_LANERS[cand] then
-                    breakdown.lane = breakdown.lane - 3.0
+                    breakdown.lane = breakdown.lane - 2.6
                 end
             end
         end
     end
 
     ----------------------------------------------------------------------------
-    -- 4. MACRO TEAM COMPOSITION COMPLETENESS
+    -- 4. MACRO TEAM COMPOSITION COMPLETENESS (Guided, not stat-stick dominated!)
     ----------------------------------------------------------------------------
     local pickedCount = #allyEntries
-    local lateDraftMult = (pickedCount >= 3) and 1.45 or 1.0
+    local lateDraftMult = (pickedCount >= 3) and 1.25 or 1.0
 
     -- 4A. Reliable Stun / Hard Lockdown Quota (Immortal target: >= 3 stuns)
     if RELIABLE_STUNS[cand] then
         if allyStuns == 0 then
-            breakdown.comp = breakdown.comp + 3.0 * lateDraftMult
+            breakdown.comp = breakdown.comp + 1.8 * lateDraftMult
         elseif allyStuns == 1 then
-            breakdown.comp = breakdown.comp + 2.2 * lateDraftMult
+            breakdown.comp = breakdown.comp + 1.3 * lateDraftMult
         elseif allyStuns == 2 then
-            breakdown.comp = breakdown.comp + 1.3
+            breakdown.comp = breakdown.comp + 0.7
         end
     elseif pickedCount >= 3 and allyStuns < 2 then
-        breakdown.comp = breakdown.comp - 2.2
+        breakdown.comp = breakdown.comp - 1.8
     end
 
     -- 4B. Frontline / Teamfight Initiation Quota (crucial on Pos 3 & Pos 4)
     if (HARD_INITIATORS[cand] or isDurableHero(cand, Role)) and allyInits == 0 then
-        local initBonus = (posIndex == 3 or posIndex == 4) and 3.2 or 1.8
+        local initBonus = (posIndex == 3 or posIndex == 4) and 2.0 or 1.0
         breakdown.comp = breakdown.comp + initBonus * lateDraftMult
     elseif pickedCount >= 3 and allyInits == 0 and posIndex == 3 then
-        breakdown.comp = breakdown.comp - 2.5
+        breakdown.comp = breakdown.comp - 2.0
     end
 
     -- 4C. Tower / Objective Pushing Quota
     if TOWER_PUSHERS[cand] and allyPushers == 0 then
-        breakdown.comp = breakdown.comp + 2.0 * lateDraftMult
+        breakdown.comp = breakdown.comp + 1.2 * lateDraftMult
     end
 
     -- 4D. Damage Type Balance (avoid 4+ pure-magic or 0-magic teams)
     if MAGIC_HEAVY[cand] then
         if allyMagic >= 3 then
-            breakdown.comp = breakdown.comp - 2.2
+            breakdown.comp = breakdown.comp - 2.0
         elseif allyMagic == 0 and pickedCount >= 2 then
-            breakdown.comp = breakdown.comp + 1.4
+            breakdown.comp = breakdown.comp + 1.2
         end
     end
     if PHYSICAL_HEAVY[cand] then
         if allyPhys >= 3 then
-            breakdown.comp = breakdown.comp - 1.6
+            breakdown.comp = breakdown.comp - 1.5
         elseif allyPhys == 0 and pickedCount >= 2 and posIndex <= 2 then
-            breakdown.comp = breakdown.comp + 1.6
+            breakdown.comp = breakdown.comp + 1.4
         end
     end
 
     -- 4E. Melee / Ranged Team Balance (prevent 4-5 melee or 5 squishy ranged)
     if candMelee and allyMelee >= 3 then
-        breakdown.comp = breakdown.comp - 2.8
-    elseif candRanged and allyRanged >= 3 and not isDurableHero(cand, Role) then
         breakdown.comp = breakdown.comp - 2.4
+    elseif candRanged and allyRanged >= 3 and not isDurableHero(cand, Role) then
+        breakdown.comp = breakdown.comp - 2.0
     end
 
     -- 4F. Anti-Overgreed Core Cap (never draft 3 AFK-farming cores!)
     if GREEDY_WEAK_LANERS[cand] and posIndex <= 3 and allyGreedy >= 2 then
-        breakdown.comp = breakdown.comp - 3.5
+        breakdown.comp = breakdown.comp - 3.2
     end
 
     ----------------------------------------------------------------------------
-    -- 5. ADDITIVE ROLE FIT & WEAK HERO PENALTY (Fixes negative-multiply bug!)
+    -- 5. ADDITIVE ROLE FIT & WEAK HERO PENALTY (Equal footing across all 129 heroes!)
     ----------------------------------------------------------------------------
     local posWeights = HeroPositionMap[cand]
     local posWeight = (posWeights and posWeights[posIndex]) or 50
-    -- Steep penalty for off-role heroes (<10 weight); smooth linear fit otherwise
+    -- Steep penalty for genuinely off-role heroes (<15 weight); smooth capped fit otherwise
+    -- so all legitimate Pos 1-5 heroes compete on enemy counters & lane synergy!
     if posWeight < 10 then
         breakdown.roleFit = -12.0
     elseif posWeight < 25 then
         breakdown.roleFit = -5.5
     else
-        breakdown.roleFit = (posWeight - 50) / 10.0
+        breakdown.roleFit = math.max(-1.5, math.min(2.0, (posWeight - 50) / 20.0))
     end
 
     if isWeak then
-        breakdown.weak = -4.5 * (1.0 - math.min(0.95, math.max(0.0, weakPenalty)))
-        if breakdown.weak > -1.5 then
-            breakdown.weak = -1.5
+        breakdown.weak = -3.0 * (1.0 - math.min(0.95, math.max(0.0, weakPenalty)))
+        if breakdown.weak > -1.0 then
+            breakdown.weak = -1.0
         end
     end
 
-    -- Modest comfort bonus (+1.6) for all 21 Signature Mastered Heroes when in their natural role
-    local masteryBonus = 0
-    if posWeight >= 40 then
-        local okHM, HM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_mastery")
-        if okHM and HM and HM.IsMasteredHero and HM.IsMasteredHero(cand) then
-            masteryBonus = 1.6
-        end
-    end
-    breakdown.mastery = masteryBonus
+    -- All 129 heroes now have dedicated per-hero playstyle profiles — zero artificial 21-hero bias!
+    breakdown.mastery = 0
 
     local total = breakdown.counter
         + breakdown.synergy
@@ -809,39 +803,51 @@ function DE.ScoreCandidate(ctx)
         + breakdown.comp
         + breakdown.roleFit
         + breakdown.weak
-        + masteryBonus
 
     return total, breakdown
 end
 
 --------------------------------------------------------------------------------
--- Public API: Smart Top-Pick Selection (Tight quality, healthy variety)
--- If #1 clearly dominates #2 by >= 3.0 points (hard counter / critical need),
--- lock #1 immediately; otherwise sample weighted top 3 (55% / 30% / 15%).
+-- Public API: Smart Top-Pick Selection (Counter-Driven + Full-Roster Variety)
+-- If #1 clearly dominates #2 by >= 4.5 points (huge hard counter / critical need),
+-- lock #1 immediately; otherwise sample with score-weighted probability over up to
+-- 8 strong candidates within 3.5 points of #1 so the entire 129-hero roster plays!
 --------------------------------------------------------------------------------
 function DE.SelectBestWithFuzz(scored, rngFn)
     if not scored or #scored == 0 then return nil end
     if #scored == 1 then return scored[1].name end
 
-    -- Clear draft winner (e.g. AA into Huskar+Necro, ES into PL+Naga) -> lock it!
-    if (scored[1].score - scored[2].score) >= 3.0 then
+    -- Clear dominant hard counter (e.g. AA into Huskar+Necro, ES into PL+Naga) -> lock it!
+    if (scored[1].score - scored[2].score) >= 4.5 then
         return scored[1].name
     end
 
-    local limit = math.min(3, #scored)
-    local weights = { 55, 30, 15 }
+    local topScore = scored[1].score
+    local pool = {}
+    local weights = {}
     local totalW = 0
-    for i = 1, limit do totalW = totalW + weights[i] end
+    local maxPool = math.min(8, #scored)
+
+    for i = 1, maxPool do
+        local gap = topScore - scored[i].score
+        if i <= 3 or gap <= 3.5 then
+            -- Smooth exponential weight: top hero stays most likely, close counters & flex picks rotate naturally
+            local w = math.max(5, math.floor(100 * math.exp(-gap * 0.45) + 0.5))
+            pool[#pool + 1] = scored[i].name
+            weights[#weights + 1] = w
+            totalW = totalW + w
+        end
+    end
 
     local roll = rngFn and rngFn(1, totalW) or (RandomInt and RandomInt(1, totalW) or 1)
     local acc = 0
-    for i = 1, limit do
+    for i = 1, #pool do
         acc = acc + weights[i]
         if roll <= acc then
-            return scored[i].name
+            return pool[i]
         end
     end
-    return scored[1].name
+    return pool[1]
 end
 
 return DE

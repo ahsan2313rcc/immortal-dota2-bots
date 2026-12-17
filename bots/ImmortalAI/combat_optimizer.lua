@@ -293,8 +293,11 @@ function CO.TryCancelWhiffOrPumpFake(bot)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return false, nil end
     if bot:IsChanneling() or U.IsHardDisabled(bot) then return false, nil end
 
-    local isCasting = (bot.IsCastingAbility and bot:IsCastingAbility())
-        or (bot.IsUsingAbility and bot:IsUsingAbility())
+    -- CRITICAL Valve Engine Fix: NEVER check `bot:IsUsingAbility()` here!
+    -- `IsUsingAbility()` returns true while the hero is still WALKING into cast range,
+    -- which previously caused Action_ClearActions(true) to abort spells before cast!
+    -- ONLY `bot:IsCastingAbility()` means the hero is genuinely in cast-point animation.
+    local isCasting = (bot.IsCastingAbility and bot:IsCastingAbility()) == true
     if not isCasting then return false, nil end
 
     local ab = bot.GetCurrentActiveAbility and bot:GetCurrentActiveAbility() or nil
@@ -305,7 +308,7 @@ function CO.TryCancelWhiffOrPumpFake(bot)
 
     local team = bot:GetTeam()
     local bLoc = bot:GetLocation()
-    local enemies = bot:GetNearbyHeroes(math.min(1600, spec.range + 150), true, BOT_MODE_NONE) or {}
+    local enemies = bot:GetNearbyHeroes(math.min(1600, spec.range + 220), true, BOT_MODE_NONE) or {}
 
     local validTargets = 0
     local hasDisabledOrLow = false
@@ -315,9 +318,9 @@ function CO.TryCancelWhiffOrPumpFake(bot)
         local e = enemies[i]
         if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsInvulnerableOrProtected(e) then
             local d = U.Dist2D(bLoc, e:GetLocation())
-            if d <= spec.range + 100 then
+            if d <= spec.range + 180 then
                 validTargets = validTargets + 1
-                if U.IsDisabled(e) or U.GetHealthPct(e) < 0.35 then
+                if U.IsDisabled(e) or U.GetHealthPct(e) < 0.40 then
                     hasDisabledOrLow = true
                 end
                 local prof = EI.GetEnemyProfile(e, team)
@@ -336,12 +339,19 @@ function CO.TryCancelWhiffOrPumpFake(bot)
         end
     end
 
-    -- Rule B: Intentional Offensive Pump-Fake (bait enemy BKB / Phase Shift / Manta / Rage!)
-    -- Never cancels a guaranteed follow-up on a stunned/low-HP enemy; max once per 14s per spell!
-    if spec.pumpFake and hasDodgeReadyEnemy and (not hasDisabledOrLow) and U.GetHealthPct(bot) >= 0.45 then
+    -- Rule B: Intentional Offensive Pump-Fake ONLY in clean 1v1 non-ultimate setups!
+    -- NEVER cancel teamfight ultimates (Ravage, RP, Black Hole, Chrono, Requiem, Call) or
+    -- multi-enemy teamfight casts — landing the spell immediately wins teamfights!
+    local isUlt = (ab.IsUltimate and ab:IsUltimate())
+        or (abName == "axe_berserkers_call" or abName == "tidehunter_ravage"
+            or abName == "magnataur_reverse_polarity" or abName == "enigma_black_hole"
+            or abName == "nevermore_requiem" or abName == "faceless_void_chronosphere")
+    if spec.pumpFake and (not isUlt) and validTargets == 1 and hasDodgeReadyEnemy
+        and (not hasDisabledOrLow) and U.GetHealthPct(bot) >= 0.65
+    then
         local now = getNow()
         local bKey = tostring((bot.GetPlayerID and bot:GetPlayerID()) or bot:GetUnitName()) .. ":" .. abName
-        if (now - (lastPumpFake[bKey] or -999)) >= 14.0 then
+        if (now - (lastPumpFake[bKey] or -999)) >= 18.0 then
             lastPumpFake[bKey] = now
             if bot.Action_ClearActions then
                 bot:Action_ClearActions(true)

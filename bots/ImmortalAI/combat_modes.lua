@@ -483,6 +483,14 @@ end
 -- Executes Attack / Teamfight Movement with Clean Orb-Walking & Backline Spacing!
 function CMM.ExecuteAttackOrTeamfight(bot, plan)
     if not U.IsValidUnit(bot) or not plan then return false end
+    -- Never interrupt an in-progress spell cast, channel, or ability walk-up!
+    if (bot.IsChanneling and bot:IsChanneling())
+        or (bot.IsCastingAbility and bot:IsCastingAbility())
+        or (bot.IsUsingAbility and bot:IsUsingAbility())
+    then
+        return true
+    end
+
     local target = plan.target
     local bLoc   = bot:GetLocation()
 
@@ -492,32 +500,35 @@ function CMM.ExecuteAttackOrTeamfight(bot, plan)
         local dist = U.Dist2D(bLoc, tLoc)
         local atkRange = (bot.GetAttackRange and bot:GetAttackRange()) or 150
 
-        -- Clean orb-walking / backline kiting between auto-attacks
-        local nowT    = getNow()
+        -- Clean orb-walking / backline kiting between auto-attacks.
+        -- NOTE: Valve's `bot:GetLastAttackTime()` uses `GameTime()`, NOT `DotaTime()`!
+        local nowGame = (GameTime and GameTime()) or getNow()
         local lastAtk = (bot.GetLastAttackTime and bot:GetLastAttackTime()) or 0
         local atkPt   = (bot.GetAttackPoint and bot:GetAttackPoint()) or 0.35
         local secPerA = (bot.GetSecondsPerAttack and bot:GetSecondsPerAttack()) or 1.0
-        local sinceA  = nowT - lastAtk
-        local inBackswing = (lastAtk > 0) and (sinceA > atkPt + 0.03) and (sinceA < secPerA * 0.82)
+        local sinceA  = nowGame - lastAtk
+        local inBackswing = (lastAtk > 0) and (sinceA > atkPt + 0.04) and (sinceA < secPerA * 0.78)
+
+        local enemyTeam = (bot:GetTeam() == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
+        local enemyFountain = U.GetTeamFountain(enemyTeam)
+        local targetFleeing = (target.IsFacingLocation and target:IsFacingLocation(enemyFountain, 70)) == true
 
         if inBackswing then
-            -- Ranged backliner steps back if melee enemy is in their face
+            -- Ranged backliner kites back if melee enemy is in their face
             if atkRange >= 420 and ((target.GetAttackRange and target:GetAttackRange()) or 150) <= 300
-                and dist < 330 and U.GetHealthPct(bot) < 0.78 then
-                bot:Action_MoveToLocation(U.PointTowards(bLoc, U.GetTeamFountain(bot:GetTeam()), 260))
+                and dist < 320 and U.GetHealthPct(bot) < 0.78 then
+                bot:Action_MoveToLocation(U.PointTowards(bLoc, U.GetTeamFountain(bot:GetTeam()), 240))
                 return true
-            -- Melee hero steps ahead of fleeing enemy toward enemy fountain during backswing
-            elseif atkRange < 350 and dist > math.max(115, atkRange - 15) and dist < 550 then
-                local enemyTeam = (bot:GetTeam() == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
-                bot:Action_MoveToLocation(U.PointTowards(tLoc, U.GetTeamFountain(enemyTeam), 140))
+            -- Melee hero orb-walks ahead ONLY when enemy is actually fleeing away!
+            elseif atkRange < 350 and targetFleeing and dist > math.max(120, atkRange - 15) and dist < 480 then
+                bot:Action_MoveToLocation(U.PointTowards(tLoc, enemyFountain, 130))
                 return true
             end
         end
 
-        if dist > atkRange + 320 then
-            -- Cut off enemy's retreat route toward their fountain so they can't walk away!
-            local enemyTeam = (bot:GetTeam() == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
-            local cutOff = U.PointTowards(tLoc, U.GetTeamFountain(enemyTeam), math.min(220, dist * 0.25))
+        if dist > atkRange + 320 and targetFleeing then
+            -- Cut off fleeing enemy's retreat route toward their fountain so they can't escape!
+            local cutOff = U.PointTowards(tLoc, enemyFountain, math.min(200, dist * 0.22))
             bot:Action_MoveToLocation(cutOff)
             return true
         end

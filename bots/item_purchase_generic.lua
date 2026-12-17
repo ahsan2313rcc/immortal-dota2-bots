@@ -769,15 +769,19 @@ function ItemPurchaseThink()
 		lastBootsCheck = currentTime
 	end
 
-	--买小净化
-	if J.GetMP(bot) < 0.3
-	and botDistanceFromFountain > 2000
+	--买小净化 (only for supports / mana-hungry casters past 3:00, max once every 90s — never drain core scaling gold!)
+	if J.GetPosition(bot) >= 4
+	and currentTime > 180
+	and J.GetMP(bot) < 0.22
+	and botDistanceFromFountain > 2200
 	and botCourierValue == 0
-	and GetItemStockCount('item_clarity') > 1
+	and currentTime > (bot._lastClarityBuyAt or -999) + 90.0
+	and GetItemStockCount('item_clarity') >= 1
 	and Item.GetItemCharges(bot, 'item_clarity') <= 0
 	and botGold >= GetItemCost( "item_clarity" )
 	then
 		bot.hasBuyClarity = true
+		bot._lastClarityBuyAt = currentTime
 		bot:ActionImmediate_PurchaseItem( "item_clarity" )
 	end
 
@@ -790,19 +794,6 @@ function ItemPurchaseThink()
 
 	local botPos = J.GetPosition(bot)
 	local hasAnyFreeSlot = (Item.GetEmptyInventoryAmount(bot) >= 1 or Item.GetEmptyBackpackAmount(bot) >= 1)
-
-	--辅助定位英雄及三号位购买辅助/反隐物品
-	if botPos >= 4
-	then
-		if currentTime > 30 and not bot.hasBuyClarity
-			and botGold >= GetItemCost( "item_clarity" )
-			and not Role.IsPvNMode()
-			and Utils.CountBackpackEmptySpace(bot) >= 2
-		then
-			bot.hasBuyClarity = true
-			bot:ActionImmediate_PurchaseItem( "item_clarity" )
-		end
-	end
 
 	-- Pro Dust of Appearance buying: Pos 4, Pos 5 (up to 2), and Pos 3 (up to 1, Lv6+) whenever invis threat exists!
 	if hasInvisThreat
@@ -818,11 +809,10 @@ function ItemPurchaseThink()
 		end
 	end
 
-	-- ImmortalAI Pro Lane Sustain Itemization:
-	-- 1) Build-path sustain parts early (Ring of Health, Helm of Iron Will, Ring of Regen, Lifesteal, Ring of Protection, Sobi Mask)
-	-- 2) Matchup lane mitigation (Ring of Protection vs physical, Magic Stick + Raindrop vs spell spam — auto-sold later when slots fill!)
-	-- 3) Gold-efficient Tangos for chip harass & Salves ONLY for emergency <38% HP!
-	if (J.IsInLaningPhase() or (DotaTime() < 11 * 60 and botLevel <= 8))
+	-- ImmortalAI Pro Lane Sustain Itemization (Zero Small-Item Bloat!):
+	-- 1) Build-path sustain parts from the hero's own next 3 items (zero wasted gold!)
+	-- 2) Strictly capped max 1 off-build matchup item & max 2 extra consumables total
+	if (J.IsInLaningPhase() or (DotaTime() < 9 * 60 and botLevel <= 7))
 		and bot:IsAlive()
 		and botDistanceFromFountain > 1800
 		and not bot:HasModifier('modifier_elixer_healing')
@@ -831,7 +821,7 @@ function ItemPurchaseThink()
 		and not bot:HasModifier('modifier_fountain_aura_buff')
 		and not bot:HasModifier('modifier_juggernaut_healing_ward_heal')
 		and not bot:HasModifier('modifier_warlock_shadow_word')
-		and (bot._lastLaneRegenBuyAt == nil or (DotaTime() - bot._lastLaneRegenBuyAt) >= 18.0)
+		and (bot._lastLaneRegenBuyAt == nil or (DotaTime() - bot._lastLaneRegenBuyAt) >= 24.0)
 	then
 		local hasSlot = Item.GetEmptyInventoryAmount(bot) >= 1 or Item.GetEmptyBackpackAmount(bot) >= 1
 		if hasSlot and ImmortalItems and ImmortalItems.EvaluateProLaneSustain then
@@ -850,6 +840,11 @@ function ItemPurchaseThink()
 					local res = bot:ActionImmediate_PurchaseItem(sustainPick.item)
 					if res == PURCHASE_ITEM_SUCCESS then
 						bot._lastLaneRegenBuyAt = DotaTime()
+						if sustainPick.isConsumable then
+							bot._immortalExtraConsumables = (bot._immortalExtraConsumables or 0) + 1
+						elseif not sustainPick.isBuildPath then
+							bot._immortalOffBuildLaneBuys = (bot._immortalOffBuildLaneBuys or 0) + 1
+						end
 					end
 				end
 			end
@@ -1219,6 +1214,28 @@ function ItemPurchaseThink()
 		return
 	end
 
+	-- Helper: determine whether to post Quickbuy plan in team chat (human ally) or all chat (spectator bot-vs-bot)
+	local function _announceQuickBuyPlan()
+		if not (RecipeVerifier and RecipeVerifier.FormatQuickBuyPlan) then return end
+		local hasHumanAlly, hasAnyHuman = false, false
+		for _, pid in pairs(GetTeamPlayers(GetTeam()) or {}) do
+			if not IsPlayerBot(pid) then hasHumanAlly = true; hasAnyHuman = true; break end
+		end
+		if not hasAnyHuman then
+			for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+				if not IsPlayerBot(pid) then hasAnyHuman = true; break end
+			end
+		end
+		-- Team chat if a human is on our team; All chat if spectating a pure bot-vs-bot match!
+		if hasHumanAlly or (not hasAnyHuman) then
+			local okF, planStr = pcall(RecipeVerifier.FormatQuickBuyPlan, bot, 4, Item)
+			if okF and type(planStr) == "string" and planStr ~= "" then
+				local bAllChat = not hasHumanAlly
+				bot:ActionImmediate_Chat("[Pos" .. tostring(J.GetPosition(bot)) .. "] " .. planStr, bAllChat)
+			end
+		end
+	end
+
 	-- Keep Quickbuy next-4 planned items fresh & synced to native spectator next-item gold indicator
 	if RecipeVerifier and RecipeVerifier.GetQuickBuyPreview
 		and (currentTime - (bot._lastQuickBuySyncAt or -999)) >= 3.0
@@ -1226,22 +1243,14 @@ function ItemPurchaseThink()
 		bot._lastQuickBuySyncAt = currentTime
 		local okQB, qbList = pcall(RecipeVerifier.GetQuickBuyPreview, bot, 4, Item)
 		if okQB and type(qbList) == "table" and qbList[1] then
-			if bot.currBuyingBasicItem == nil and qbList[1].remainingCost > 0 then
+			if qbList[1].remainingCost > 0 then
 				bot:SetNextItemPurchaseValue(qbList[1].remainingCost)
 			end
-			-- Staggered opening team-chat Quickbuy plan (only once, ~6-15s after horn, when a human ally is on team)
-			if not bot._immortalAnnouncedOpeningQB and currentTime > 5 + (bot:GetPlayerID() % 5) * 2.0 and currentTime < 30 then
+			-- Staggered opening Quickbuy plan (once per hero at 6..24s after horn)
+			local slotOffset = (bot:GetPlayerID() % 5) * 2.5 + (GetTeam() == TEAM_DIRE and 1.25 or 0.0)
+			if not bot._immortalAnnouncedOpeningQB and currentTime > 6 + slotOffset and currentTime < 40 then
 				bot._immortalAnnouncedOpeningQB = true
-				local hasHumanAlly = false
-				for _, pid in pairs(GetTeamPlayers(GetTeam()) or {}) do
-					if not IsPlayerBot(pid) then hasHumanAlly = true; break end
-				end
-				if hasHumanAlly and RecipeVerifier.FormatQuickBuyPlan then
-					local okF, planStr = pcall(RecipeVerifier.FormatQuickBuyPlan, bot, 4, Item)
-					if okF and type(planStr) == "string" then
-						bot:ActionImmediate_Chat(planStr, false)
-					end
-				end
+				_announceQuickBuyPlan()
 			end
 		end
 	end
@@ -1382,18 +1391,9 @@ function ItemPurchaseThink()
 			bot.rebuildCount = 0
 			_removeFromPurchaseQueue(currTarget)
 			_resetCurrentTarget()
-			-- Announce updated next-4 Quickbuy plan cleanly in team chat when completing a major core item (>= 2000g)
-			if completedBigItem and RecipeVerifier and RecipeVerifier.FormatQuickBuyPlan then
-				local hasHumanAlly = false
-				for _, pid in pairs(GetTeamPlayers(GetTeam()) or {}) do
-					if not IsPlayerBot(pid) then hasHumanAlly = true; break end
-				end
-				if hasHumanAlly then
-					local okF, planStr = pcall(RecipeVerifier.FormatQuickBuyPlan, bot, 4, Item)
-					if okF and type(planStr) == "string" then
-						bot:ActionImmediate_Chat(planStr, false)
-					end
-				end
+			-- Announce updated next-4 Quickbuy plan cleanly when completing a major core item (>= 2000g)
+			if completedBigItem then
+				_announceQuickBuyPlan()
 			end
 		elseif currentTime > bot.lastInvCheck + 1.0 then
 			bot.lastInvCheck = currentTime
