@@ -28,6 +28,12 @@ local okImmortalOpt, ImmortalOpt = pcall(require, GetScriptDirectory()..'/Immort
 if not okImmortalOpt then ImmortalOpt = nil end
 local okImmortalMastery, ImmortalMastery = pcall(require, GetScriptDirectory()..'/ImmortalAI/hero_mastery')
 if not okImmortalMastery then ImmortalMastery = nil end
+local okWardIntel, WardIntel = pcall(require, GetScriptDirectory()..'/ImmortalAI/ward_intel')
+if not okWardIntel then WardIntel = nil end
+local okFoWSmoke, FoWSmoke = pcall(require, GetScriptDirectory()..'/ImmortalAI/fow_and_smoke')
+if not okFoWSmoke then FoWSmoke = nil end
+local okRecipeVerifier, RecipeVerifier = pcall(require, GetScriptDirectory()..'/ImmortalAI/recipe_verifier')
+if not okRecipeVerifier then RecipeVerifier = nil end
 
 if BotBuild == nil then return end
 
@@ -526,6 +532,26 @@ function X.SetReplyHumanTime( tChat )
 		local action, target = J.Utils.TrimString(sChatString):match("^(%S+)%s+(.*)$")
 		print("Set to speak: ".. target)
 		J.Customize.Localization = target
+		return
+	end
+
+	local sLowerChat = string.lower(J.Utils.TrimString(sChatString or ""))
+	if sLowerChat == "!quickbuy" or sLowerChat == "!qb" or sLowerChat == "!items" then
+		if RecipeVerifier and RecipeVerifier.FormatQuickBuyPlan then
+			local okAlly = J.Role.IsAllyMemberID(nChatID)
+			local bReplyAll = not tChat.team_only
+			if okAlly or bReplyAll then
+				local allies = GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}
+				for _, ally in pairs(allies) do
+					if J.IsValidHero(ally) and ally:IsBot() and not ally:IsIllusion() then
+						local okPlan, planStr = pcall(RecipeVerifier.FormatQuickBuyPlan, ally, 4, J.Item)
+						if okPlan and type(planStr) == "string" and planStr ~= "" then
+							ally:ActionImmediate_Chat(planStr, bReplyAll)
+						end
+					end
+				end
+			end
+		end
 		return
 	end
 
@@ -6856,123 +6882,56 @@ end
 
 local roshDeathTime = 0
 X.ConsiderItemDesire['item_smoke_of_deceit'] = function(item)
-	local nRadius = 1200
 	local sCastType = 'none'
-	local hEffectTarget = nil
+	local hEffectTarget = bot
 	local sCastMotive = 'Smoke Of Deceit'
 
-	local isThereEnemyNearby = false
-	local nInRangeAlly = J.GetAllyList(bot, nRadius)
-	local nInRangeEnemy = J.GetNearbyHeroes(bot,nRadius, true, BOT_MODE_NONE)
+	if bot:HasModifier('modifier_smoke_of_deceit') then
+		return BOT_ACTION_DESIRE_NONE
+	end
+
+	-- Pro Smoke Coordinator (strict 0 enemies AND 0 enemy towers within 1200u, >= 3 heroes grouped)
+	if FoWSmoke and FoWSmoke.ShouldPopSmokeNow then
+		local okS, shouldSmoke, reason = pcall(FoWSmoke.ShouldPopSmokeNow, bot)
+		if okS and shouldSmoke then
+			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive .. ':' .. tostring(reason)
+		end
+	end
+
+	-- Fallback: post-Roshan exit smoke (strict AND safety check!)
+	local nRadius = 1200
+	local nInRangeEnemy = J.GetNearbyHeroes(bot, nRadius, true, BOT_MODE_NONE)
 	local nInRangeTower = bot:GetNearbyTowers(nRadius, true)
-
-	if DotaTime() < 0 and DotaTime() > -60
+	if (nInRangeEnemy == nil or #nInRangeEnemy == 0)
+		and (nInRangeTower == nil or #nInRangeTower == 0)
 	then
-		return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive
-	end
-
-	if (nInRangeEnemy ~= nil and #nInRangeEnemy == 0)
-	or (nInRangeTower ~= nil and #nInRangeTower == 0)
-	then
-		for _, allyHero in pairs(nInRangeAlly)
-		do
-			if J.IsValidHero(allyHero)
-			then
-				local nAllyInRangeEnemy = J.GetNearbyHeroes(allyHero, nRadius, true, BOT_MODE_NONE)
-				local nAllyInRangeTower = allyHero:GetNearbyTowers(nRadius, true)
-
-				if (nAllyInRangeEnemy ~= nil and #nAllyInRangeEnemy >= 1)
-				or (nAllyInRangeTower ~= nil and #nAllyInRangeTower >= 1)
-				then
-					isThereEnemyNearby = true
-					break
-				end
-			end
-		end
-	end
-
-	if not isThereEnemyNearby
-	then
-		local nMode = bot:GetActiveMode()
 		local timeOfDay = J.CheckTimeOfDay()
-		hEffectTarget = bot
-
-		if #nInRangeAlly >= 2
-		and (nMode == BOT_MODE_ROAM
-			or nMode == BOT_MODE_GANK)
+		if (timeOfDay == 'day' and GetUnitToLocationDistance(bot, J.Utils.RadiantRoshanLoc) < 700)
+			or (timeOfDay == 'night' and GetUnitToLocationDistance(bot, J.Utils.DireRoshanLoc) < 700)
 		then
-			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive
-		end
-		
-		if (timeOfDay == 'day' and GetUnitToLocationDistance(bot, J.Utils.RadiantRoshanLoc) < 600)
-		or (timeOfDay == 'night' and GetUnitToLocationDistance(bot, J.Utils.DireRoshanLoc) < 600)
-		then
-			if GetRoshanKillTime() > roshDeathTime
-			then
+			if GetRoshanKillTime() > roshDeathTime then
 				roshDeathTime = GetRoshanKillTime()
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive
 			end
 		end
-
-		if nMode == BOT_MODE_ROSHAN
-		and nInRangeAlly ~= nil and #nInRangeAlly >= 2
-		then
-			if timeOfDay == 'day'
-			and GetUnitToLocationDistance(bot, J.Utils.RadiantRoshanLoc) > 3000
-			then
-				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive
-			end
-
-			if timeOfDay == 'night'
-			and GetUnitToLocationDistance(bot, J.Utils.DireRoshanLoc) > 3000
-			then
-				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, sCastType, sCastMotive
-			end
-		end
 	end
-	
+
 	return BOT_ACTION_DESIRE_NONE
 end
 
--- Dust of Appearance
+-- Dust of Appearance (Pro tree-agnostic active-fade & vanished-enemy detection!)
 local EnemyPIDs = nil
 X.ConsiderItemDesire['item_dust'] = function(item)
-	local nRadius = 1050
-
-	if EnemyPIDs == nil then EnemyPIDs = GetTeamPlayers(GetOpposingTeam()) end
-
-	local trees = bot:GetNearbyTrees(500)
-	if #trees < 5 then
-		for _, id in pairs(EnemyPIDs)
-		do
-			local info = GetHeroLastSeenInfo(id)
-
-			if IsHeroAlive(id)
-			and info ~= nil
-			then
-				local dInfo = info[1]
-
-				if dInfo ~= nil
-				and dInfo.time_since_seen > 0.2
-				and dInfo.time_since_seen < 0.5
-				and GetUnitToLocationDistance(bot, dInfo.location) < nRadius - 450
-				and J.IsClosestToDustLocation(bot, dInfo.location)
-				then
-					local loc = J.GetXUnitsTowardsLocation2(dInfo.location, DireFountain, 200)
-					if team == TEAM_DIRE
-					then
-						loc = J.GetXUnitsTowardsLocation2(dInfo.location, RadiantFountain, 200)
-					end
-
-					if IsLocationVisible(loc)
-					and IsLocationPassable(loc)
-					then
-						return BOT_ACTION_DESIRE_HIGH, bot, 'none', nil
-					end
-				end
-			end
+	if WardIntel and WardIntel.ShouldPopDust then
+		local okD, shouldDust, reason = pcall(WardIntel.ShouldPopDust, bot)
+		if okD and shouldDust then
+			return BOT_ACTION_DESIRE_HIGH, bot, 'none', reason
 		end
 	end
+
+	-- Fallback check if WardIntel unavailable
+	local nRadius = 980
+	if EnemyPIDs == nil then EnemyPIDs = GetTeamPlayers(GetOpposingTeam()) end
 
 	if bot:HasModifier('modifier_sandking_sand_storm_slow')
 	or bot:HasModifier('modifier_sandking_sand_storm_slow_aura_thinker')
@@ -6991,37 +6950,27 @@ X.ConsiderItemDesire['item_dust'] = function(item)
 		for _, id in pairs(EnemyPIDs)
 		do
 			if IsHeroAlive(id)
-			and bot:WasRecentlyDamagedByPlayer(id, 0.5)
+			and bot:WasRecentlyDamagedByPlayer(id, 1.5)
 			then
 				local info = GetHeroLastSeenInfo(id)
-
-				if info ~= nil
+				if info ~= nil and info[1] ~= nil
+				and GetUnitToLocationDistance(bot, info[1].location) < nRadius
 				then
-					local dInfo = info[1]
-					if dInfo ~= nil
-					and GetUnitToLocationDistance(bot, dInfo.location) < nRadius
-					then
-						return BOT_ACTION_DESIRE_HIGH, bot, 'none', nil
-					end
+					return BOT_ACTION_DESIRE_HIGH, bot, 'none', nil
 				end
 			end
 		end
 	else
-		for _, enemyHero in pairs(nInRangeEnemy)
+		for _, enemyHero in pairs(nInRangeEnemy or {})
 		do
 			if J.IsValidTarget(enemyHero)
 			and J.IsUnitWillGoInvisible(enemyHero)
-			and J.IsClosestToDustLocation(bot, enemyHero:GetLocation())
 			and not J.HasInvisCounterBuff(enemyHero)
 			and not J.IsSuspiciousIllusion(enemyHero)
 			then
-				local nEnemyTowers = enemyHero:GetNearbyTowers(700, true)
-				if nEnemyTowers == nil or #nEnemyTowers == 0
-				then
-					return BOT_ACTION_DESIRE_HIGH, bot, 'none', nil
-				end
-			end	
-		end	
+				return BOT_ACTION_DESIRE_HIGH, bot, 'none', nil
+			end
+		end
 	end
 
 	return BOT_ACTION_DESIRE_NONE

@@ -41,7 +41,7 @@ return {
             midBehind = { "item_dragon_lance", "item_hurricane_pike", "item_black_king_bar", "item_satanic" },
             late = { "item_greater_crit", "item_satanic", "item_butterfly", "item_swift_blink" },
             situationalCounters = {
-                vsMagicBurst = { "item_black_king_bar", "item_eternal_shroud" },
+                vsMagicBurst = { "item_black_king_bar", "item_pipe" },
                 vsPhysicalBurst = { "item_shivas_guard", "item_satanic" },
                 vsEvasion = { "item_monkey_king_bar", "item_bloodthorn" },
                 vsPassives = { "item_silver_edge" },
@@ -173,7 +173,7 @@ return {
             midBehind = { "item_armlet", "item_heavens_halberd", "item_black_king_bar", "item_satanic" },
             late = { "item_satanic", "item_ultimate_scepter", "item_assault", "item_hurricane_pike" },
             situationalCounters = {
-                vsMagicBurst = { "item_black_king_bar", "item_eternal_shroud" },
+                vsMagicBurst = { "item_black_king_bar", "item_pipe" },
                 vsPhysicalBurst = { "item_shivas_guard", "item_satanic" },
                 vsEvasion = { "item_monkey_king_bar", "item_bloodthorn" },
                 vsPassives = { "item_silver_edge" },
@@ -305,7 +305,7 @@ return {
             midBehind = { "item_pipe", "item_crimson_guard", "item_lotus_orb", "item_blade_mail" },
             late = { "item_shivas_guard", "item_assault", "item_overwhelming_blink", "item_heart" },
             situationalCounters = {
-                vsMagicBurst = { "item_pipe", "item_eternal_shroud" },
+                vsMagicBurst = { "item_pipe", "item_mage_slayer" },
                 vsPhysicalBurst = { "item_crimson_guard", "item_shivas_guard" },
                 vsEvasion = { "item_bloodthorn", "item_monkey_king_bar" },
                 vsPassives = { "item_silver_edge" },

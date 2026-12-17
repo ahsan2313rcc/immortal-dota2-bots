@@ -303,7 +303,7 @@ function HM.EvaluateMasteryItems(bot, posRole, enemyHeroes, itemCounts)
             add("item_desolator", 92, "ember_deso_sleight_snowball")
             add("item_ultimate_scepter", 89, "ember_aghs_long_range_remnant")
         else
-            add("item_gungnir", 90, "ember_gleipnir_sleight_catch_farm")
+            add("item_gungir", 90, "ember_gleipnir_sleight_catch_farm")
         end
 
     -- 3. PUCK (Pos 2 Mid)
@@ -344,7 +344,7 @@ function HM.EvaluateMasteryItems(bot, posRole, enemyHeroes, itemCounts)
         add("item_blade_mail", 99, "axe_blademail_call_core")
         add("item_blink", 98, "axe_blink_call_initiation")
         if nMagic >= 2 then
-            add("item_eternal_shroud", 94, "axe_shroud_vs_magic_burst")
+            add("item_pipe", 94, "axe_pipe_vs_magic_burst")
             add("item_black_king_bar", 93, "axe_bkb_clean_call_and_dunk")
         elseif nRangedPhys >= 2 or nIllusion >= 1 then
             add("item_crimson_guard", 92, "axe_crimson_vs_phys_swarm")

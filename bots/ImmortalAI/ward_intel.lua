@@ -764,4 +764,263 @@ function WI.GetState(team)
     return getTeamState(team)
 end
 
+--------------------------------------------------------------------------------
+-- 9. Charge-Accurate Ward Slot Finder (Main 0..5 + Backpack 6..8)
+--    Fixes the two major OHA bugs:
+--      a) `item_ward_dispenser` has Observer charges in GetCurrentCharges() and
+--         Sentry charges in GetSecondaryCharges() — never treat a 0-Obs dispenser
+--         as having an Observer Ward (or 0-Sentry dispenser as having a Sentry)!
+--      b) Scans slots 0..8 so wards temporarily placed in Backpack are detected
+--         and immediately swapped into Main slots when planting!
+--------------------------------------------------------------------------------
+function WI.FindWardItems(bot)
+    if not bot or not bot.GetItemInSlot then
+        return nil, -1, nil, -1
+    end
+    local obsItem, obsSlot = nil, -1
+    local sentryItem, sentrySlot = nil, -1
+
+    for slot = 0, 8 do
+        local hItem = bot:GetItemInSlot(slot)
+        if hItem ~= nil and hItem.GetName then
+            local sName = hItem:GetName()
+            local primaryCharges = (hItem.GetCurrentCharges and hItem:GetCurrentCharges()) or 1
+            local secondaryCharges = (hItem.GetSecondaryCharges and hItem:GetSecondaryCharges()) or 0
+
+            if sName == "item_ward_observer" then
+                if primaryCharges > 0 and obsItem == nil then
+                    obsItem, obsSlot = hItem, slot
+                end
+            elseif sName == "item_ward_sentry" then
+                if primaryCharges > 0 and sentryItem == nil then
+                    sentryItem, sentrySlot = hItem, slot
+                end
+            elseif sName == "item_ward_dispenser" then
+                if primaryCharges > 0 and obsItem == nil then
+                    obsItem, obsSlot = hItem, slot
+                end
+                if secondaryCharges > 0 and sentryItem == nil then
+                    sentryItem, sentrySlot = hItem, slot
+                end
+            end
+        end
+    end
+
+    return obsItem, obsSlot, sentryItem, sentrySlot
+end
+
+--------------------------------------------------------------------------------
+-- 10. Proactive Invisibility Threat Detection & Pro Dust-of-Appearance Logic
+--     Detects BOTH innate invis heroes AND mid-game Glimmer / Shadow Blade /
+--     Silver Edge / Shadow Amulet buyers (legally observed via GetItemInSlot/EnemyIntel),
+--     and pops Dust cleanly without OHA's broken `#trees < 5` or 0.3s window bugs!
+--------------------------------------------------------------------------------
+local INNATE_INVIS_HEROES = {
+    npc_dota_hero_riki              = true,
+    npc_dota_hero_bounty_hunter     = true,
+    npc_dota_hero_clinkz            = true,
+    npc_dota_hero_weaver            = true,
+    npc_dota_hero_nyx_assassin      = true,
+    npc_dota_hero_mirana            = true,
+    npc_dota_hero_sand_king         = true,
+    npc_dota_hero_invoker           = true,
+    npc_dota_hero_treant            = true,
+    npc_dota_hero_templar_assassin  = true,
+    npc_dota_hero_hoodwink          = true,
+    npc_dota_hero_broodmother       = true,
+}
+
+local INVIS_ITEMS = {
+    item_glimmer_cape  = true,
+    item_invis_sword   = true,
+    item_silver_edge   = true,
+    item_shadow_amulet = true,
+}
+
+local ACTIVE_INVIS_MODIFIERS = {
+    "modifier_invisible",
+    "modifier_item_glimmer_cape_fade",
+    "modifier_item_invisibility_edge_windwalk",
+    "modifier_item_silver_edge_windwalk",
+    "modifier_item_shadow_amulet_fade",
+    "modifier_weaver_shukuchi",
+    "modifier_clinkz_wind_walk",
+    "modifier_bounty_hunter_wind_walk",
+    "modifier_nyx_assassin_vendetta",
+    "modifier_riki_permanent_invisibility",
+    "modifier_mirana_moonlight_shadow",
+    "modifier_invoker_ghost_walk_self",
+    "modifier_sandking_sand_storm_invis",
+    "modifier_templar_assassin_meld",
+    "modifier_treant_natures_guise_invis",
+}
+
+local function unitHasInvisItem(unit)
+    if not unit then return false end
+    if unit.FindItemSlot then
+        for itName, _ in pairs(INVIS_ITEMS) do
+            local ok, slot = pcall(unit.FindItemSlot, unit, itName)
+            if ok and type(slot) == "number" and slot >= 0 and slot <= 8 then
+                return true
+            end
+        end
+    elseif unit.GetItemInSlot then
+        for slot = 0, 8 do
+            local it = unit:GetItemInSlot(slot)
+            if it ~= nil and it.GetName and INVIS_ITEMS[it:GetName()] then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function unitHasActiveInvisModifier(unit)
+    if not unit or not unit.HasModifier then return false end
+    for i = 1, #ACTIVE_INVIS_MODIFIERS do
+        if unit:HasModifier(ACTIVE_INVIS_MODIFIERS[i]) then
+            return true
+        end
+    end
+    return false
+end
+
+local function isAlreadyRevealed(unit)
+    if not unit or not unit.HasModifier then return false end
+    return unit:HasModifier("modifier_item_dustofappearance")
+        or unit:HasModifier("modifier_bounty_hunter_track")
+        or unit:HasModifier("modifier_slardar_amplify_damage")
+        or unit:HasModifier("modifier_truesight")
+end
+
+-- Returns true if the enemy team has an innate invis hero OR any legally observed
+-- enemy carries Shadow Blade / Silver Edge / Glimmer Cape / Shadow Amulet.
+function WI.HasInvisEnemyThreat(bot)
+    if not bot then return false end
+    local oppTeam = (GetOpposingTeam and GetOpposingTeam()) or (bot:GetTeam() == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT)
+    if GetTeamPlayers and GetSelectedHeroName then
+        local pids = GetTeamPlayers(oppTeam) or {}
+        for i = 1, #pids do
+            local hName = GetSelectedHeroName(pids[i])
+            if hName and INNATE_INVIS_HEROES[hName] then
+                return true
+            end
+        end
+    end
+
+    -- Check EnemyIntel (tracks legally observed enemy items across the whole team!)
+    local okEI, EnemyIntel = pcall(require, GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+    if okEI and EnemyIntel and EnemyIntel.GetAllEnemyRecords then
+        local okR, recs = pcall(EnemyIntel.GetAllEnemyRecords, bot:GetTeam())
+        if okR and type(recs) == "table" then
+            for _, rec in pairs(recs) do
+                if rec and type(rec.knownItems) == "table" then
+                    for itName, _ in pairs(INVIS_ITEMS) do
+                        if rec.knownItems[itName] then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Also check currently visible nearby enemies directly
+    local enemies = (bot.GetNearbyHeroes and bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)) or {}
+    for i = 1, #enemies do
+        local e = enemies[i]
+        if e ~= nil and e.IsAlive and e:IsAlive() and unitHasInvisItem(e) then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Pro Dust trigger (1050 radius; tree-agnostic; handles active fades + vanished enemies)
+function WI.ShouldPopDust(bot)
+    if not bot or not bot.IsAlive or not bot:IsAlive() then return false, "dead" end
+    local DUST_RADIUS = 980
+
+    -- 1. Standing inside Sand King Sand Storm
+    if bot.HasModifier and (
+        bot:HasModifier("modifier_sandking_sand_storm_slow")
+        or bot:HasModifier("modifier_sandking_sand_storm_slow_aura_thinker")
+    ) then
+        return true, "sand_storm"
+    end
+
+    local visEnemies = (bot.GetNearbyHeroes and bot:GetNearbyHeroes(DUST_RADIUS, true, BOT_MODE_NONE)) or {}
+
+    -- 2. Radiance burn from invisible nearby enemy
+    if #visEnemies == 0 and bot.HasModifier and bot:HasModifier("modifier_item_radiance_debuff") then
+        return true, "invis_radiance"
+    end
+
+    -- 3. Visible enemy hero within 980u actively fading/invisible OR invis-capable hero <68% HP in combat!
+    local bLoc = bot:GetLocation()
+    for i = 1, #visEnemies do
+        local e = visEnemies[i]
+        if e ~= nil and e.IsAlive and e:IsAlive() and not isAlreadyRevealed(e) then
+            local d = U.Dist2D(bLoc, e:GetLocation())
+            if d <= DUST_RADIUS then
+                if unitHasActiveInvisModifier(e) then
+                    return true, "active_invis_modifier"
+                end
+                local eName = (e.GetUnitName and e:GetUnitName()) or ""
+                local canGoInvis = INNATE_INVIS_HEROES[eName] or unitHasInvisItem(e)
+                if canGoInvis then
+                    local eMax = (e.GetMaxHealth and e:GetMaxHealth()) or 1
+                    local eHpPct = (e.GetHealth and e:GetHealth() / math.max(1, eMax)) or 1.0
+                    local fighting = (bot.GetTarget and bot:GetTarget() == e)
+                        or (bot.WasRecentlyDamagedByAnyHero and bot:WasRecentlyDamagedByAnyHero(3.5))
+                        or eHpPct < 0.68
+                    if fighting and eHpPct < 0.78 then
+                        return true, "preemptive_invis_threat"
+                    end
+                end
+            end
+        end
+    end
+
+    -- 4. Alive enemy hero vanished right near us (0.10s..2.50s ago, within 980u) — NO tree restriction!
+    local oppTeam = (GetOpposingTeam and GetOpposingTeam()) or (bot:GetTeam() == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT)
+    if GetTeamPlayers and GetHeroLastSeenInfo and IsHeroAlive then
+        local pids = GetTeamPlayers(oppTeam) or {}
+        local okEI, EnemyIntel = pcall(require, GetScriptDirectory() .. "/ImmortalAI/enemy_intel")
+        for i = 1, #pids do
+            local pid = pids[i]
+            if IsHeroAlive(pid) then
+                local info = GetHeroLastSeenInfo(pid)
+                local dInfo = info and info[1]
+                if dInfo and dInfo.location and dInfo.time_since_seen
+                    and dInfo.time_since_seen >= 0.10 and dInfo.time_since_seen <= 2.50
+                then
+                    local d = U.Dist2D(bLoc, dInfo.location)
+                    if d <= DUST_RADIUS then
+                        local hName = (GetSelectedHeroName and GetSelectedHeroName(pid)) or ""
+                        local isInvisCapable = INNATE_INVIS_HEROES[hName] == true
+                        if not isInvisCapable and okEI and EnemyIntel and EnemyIntel.GetAllEnemyRecords then
+                            local okR, recs = pcall(EnemyIntel.GetAllEnemyRecords, bot:GetTeam())
+                            local rec = okR and recs and recs[pid]
+                            if rec and rec.knownItems then
+                                for itName, _ in pairs(INVIS_ITEMS) do
+                                    if rec.knownItems[itName] then isInvisCapable = true; break end
+                                end
+                            end
+                        end
+                        local damagedByThem = bot.WasRecentlyDamagedByPlayer and bot:WasRecentlyDamagedByPlayer(pid, 2.5)
+                        if isInvisCapable or damagedByThem then
+                            return true, "vanished_invis_enemy"
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return false, "no_target"
+end
+
 return WI
+

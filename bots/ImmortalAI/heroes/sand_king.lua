@@ -302,10 +302,10 @@ return {
             early = { "item_magic_wand", "item_bracer", "item_arcane_boots" },
             midAhead = { "item_blink", "item_ultimate_scepter", "item_shivas_guard", "item_black_king_bar" },
             midEven = { "item_blink", "item_cyclone", "item_ultimate_scepter", "item_black_king_bar" },
-            midBehind = { "item_blink", "item_eternal_shroud", "item_cyclone", "item_black_king_bar" },
+            midBehind = { "item_blink", "item_pipe", "item_cyclone", "item_black_king_bar" },
             late = { "item_shivas_guard", "item_octarine_core", "item_wind_waker", "item_overwhelming_blink" },
             situationalCounters = {
-                vsMagicBurst = { "item_pipe", "item_eternal_shroud" },
+                vsMagicBurst = { "item_pipe", "item_mage_slayer" },
                 vsPhysicalBurst = { "item_crimson_guard", "item_shivas_guard" },
                 vsEvasion = { "item_bloodthorn", "item_monkey_king_bar" },
                 vsPassives = { "item_silver_edge" },

@@ -449,7 +449,7 @@ end
 -- Remember: OHA pops items from the END (#list) of purchaseListInReverseOrder!
 --------------------------------------------------------------------------------
 local REPLACEABLE_LUXURY_ITEMS = setOf({
-    "item_daedalus", "item_greater_crit", "item_butterfly", "item_heart", "item_assault",
+    "item_greater_crit", "item_butterfly", "item_heart", "item_assault",
     "item_desolator", "item_mjollnir", "item_bloodthorn", "item_satanic",
     "item_skadi", "item_monkey_king_bar", "item_radiance", "item_rapier",
     "item_sange_and_yasha", "item_moon_shard",

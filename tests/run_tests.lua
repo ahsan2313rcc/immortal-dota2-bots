@@ -1105,7 +1105,7 @@ AI.ResetForTest(); EI.ResetForTest()
 
 Mock.world.gameTime = 900; Mock.world.dotaTime = 900
 local carry = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, loc = Vector(0, 0, 128) })
-carry.purchaseListInReverseOrder = { "item_daedalus", "item_black_king_bar", "item_power_treads" }
+carry.purchaseListInReverseOrder = { "item_greater_crit", "item_black_king_bar", "item_power_treads" }
 local pos3  = Mock.NewUnit({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, loc = Vector(100, 0, 128) })
 pos3.purchaseListInReverseOrder = { "item_blink", "item_phase_boots" }
 local pos4  = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 3, loc = Vector(200, 0, 128) })
@@ -1677,13 +1677,13 @@ assertTrue(didEngage and defMars:GetTarget() == siegeEn,
 AI.ResetForTest(); EI.ResetForTest()
 Mock.world.gameTime = 1000; Mock.world.dotaTime = 1000
 local slotCarry = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, loc = Vector(0, 0, 128) })
-slotCarry.purchaseListInReverseOrder = { "item_daedalus", "item_satanic", "item_black_king_bar", "item_power_treads" }
+slotCarry.purchaseListInReverseOrder = { "item_greater_crit", "item_satanic", "item_black_king_bar", "item_power_treads" }
 local ePA2 = Mock.NewUnit({ name = "npc_dota_hero_phantom_assassin", team = TEAM_DIRE, pid = 5, canBeSeen = true })
 Mock.world.currentBot = slotCarry
 Mock.world.heroes = { slotCarry, ePA2 }
 EI.Update(TEAM_RADIANT, true)
 local swapPick = AI.AdaptPurchaseList(slotCarry, 1, true)
-assertTrue(swapPick ~= nil and swapPick.item == "item_monkey_king_bar" and swapPick.replaced == "item_daedalus",
+assertTrue(swapPick ~= nil and swapPick.item == "item_monkey_king_bar" and swapPick.replaced == "item_greater_crit",
     "AdaptiveItems swaps out luxury Daedalus when injecting MKB so 6-slot build never overflows")
 assertEq(#slotCarry.purchaseListInReverseOrder, 4, "AdaptiveItems preserves exact 4-item remaining queue length via slot swap")
 end
@@ -3586,6 +3586,299 @@ Mock.world.heroes = { customHero }
 local uUni, actUni = CO.OptimizeCombatAndFarmSpells(customHero)
 assertTrue(uUni and actUni == "farm_lowcd_custom_hero_lowcd_slash",
     "Universal Low-CD Farm Discovery casts low-CD non-ultimate spell while skipping blinks & ultimates")
+end)()
+
+--------------------------------------------------------------------------------
+-- 35. Removed-Item Sanitizer, Quickbuy Preview, Combine-Bug Self-Healer &
+--     Pro Wards / Dust / Smoke Regression Tests
+--------------------------------------------------------------------------------
+print("\n[35] Testing Sanitizer, Quickbuy, Completion Healer & Wards/Dust/Smoke")
+;(function()
+local RV = require(GetScriptDirectory() .. "/ImmortalAI/recipe_verifier")
+local WI = require(GetScriptDirectory() .. "/ImmortalAI/ward_intel")
+local FS = require(GetScriptDirectory() .. "/ImmortalAI/fow_and_smoke")
+RV.ResetCache()
+WI.ResetForTest()
+FS.ResetForTest()
+
+local function newItem(name, extra)
+    local opts = { name = name, isItem = true }
+    if extra then
+        for k, v in pairs(extra) do opts[k] = v end
+    end
+    local it = Mock.NewAbility(opts)
+    if extra and extra.charges ~= nil then
+        it.GetCurrentCharges = function() return extra.charges end
+    end
+    if extra and extra.secondaryCharges ~= nil then
+        it.GetSecondaryCharges = function() return extra.secondaryCharges end
+    end
+    return it
+end
+
+-- 1. Removed / misspelled patch item auto-replacement & deduplication
+local origGetItemComp = _G.GetItemComponents
+local origGetItemCost = _G.GetItemCost
+_G.GetItemComponents = function(name)
+    if name == "item_soul_ring" then
+        return { { "item_ring_of_protection", "item_gauntlets", "item_gauntlets", "item_recipe_soul_ring" } }
+    elseif name == "item_pipe" then
+        return { { "item_cloak", "item_headdress", "item_ring_of_tarrasque", "item_recipe_pipe" } }
+    elseif name == "item_vladmir" then
+        return { { "item_ring_of_basilius", "item_buckler", "item_lifesteal", "item_blades_of_attack" } }
+    elseif name == "item_gungir" then
+        return { { "item_rod_of_atos", "item_maelstrom", "item_recipe_gungir" } }
+    elseif name == "item_greater_crit" then
+        return { { "item_lesser_crit", "item_demon_edge", "item_recipe_greater_crit" } }
+    elseif name == "item_manta" then
+        return { { "item_yasha", "item_diadem", "item_recipe_manta" } }
+    elseif name == "item_yasha" then
+        return { { "item_blade_of_alacrity", "item_band_of_elvenskin", "item_recipe_yasha" } }
+    elseif name == "item_black_king_bar" then
+        return { { "item_ogre_axe", "item_mithril_hammer", "item_recipe_black_king_bar" } }
+    elseif name == "item_power_treads" then
+        return { { "item_boots", "item_gloves", "item_belt_of_strength" } }
+    elseif name == "item_bfury" then
+        return { { "item_broadsword", "item_claymore", "item_quelling_blade", "item_cornucopia" } }
+    end
+    return {}
+end
+_G.GetItemCost = function(name)
+    local costs = {
+        item_branches = 50, item_faerie_fire = 65, item_tango = 90,
+        item_ring_of_protection = 175, item_gauntlets = 140, item_recipe_soul_ring = 350,
+        item_soul_ring = 805, item_boots = 500, item_gloves = 450, item_belt_of_strength = 450,
+        item_power_treads = 1400, item_bfury = 4100, item_broadsword = 1000, item_claymore = 1350,
+        item_quelling_blade = 100, item_cornucopia = 1200,
+        item_yasha = 2100, item_diadem = 1000, item_recipe_manta = 1550, item_manta = 4650,
+        item_black_king_bar = 4050, item_ogre_axe = 1000, item_mithril_hammer = 1600, item_recipe_black_king_bar = 1450,
+        item_pipe = 3725, item_vladmir = 2200, item_gungir = 5750, item_greater_crit = 5100,
+        item_blade_of_alacrity = 1000, item_band_of_elvenskin = 450, item_recipe_yasha = 650,
+        item_cloak = 800, item_headdress = 425, item_ring_of_tarrasque = 1700, item_recipe_pipe = 800,
+        item_ring_of_basilius = 425, item_buckler = 425, item_lifesteal = 900, item_blades_of_attack = 450,
+        item_rod_of_atos = 2250, item_maelstrom = 2950, item_recipe_gungir = 550,
+        item_lesser_crit = 2000, item_demon_edge = 2200, item_recipe_greater_crit = 900,
+        -- Removed items return 0 in live engine!
+        item_eternal_shroud = 0, item_wraith_pact = 0, item_necronomicon = 0,
+        item_tome_of_knowledge = 0, item_gungnir = 0, item_daedalus = 0,
+        item_totally_deleted_799 = 0,
+    }
+    return costs[name] or 0
+end
+RV.ResetCache()
+
+local sanBot = Mock.NewUnit({ name = "npc_dota_hero_axe", team = TEAM_RADIANT, pid = 0, gold = 900 })
+-- Reverse stack order: #rev is bought FIRST
+sanBot.purchaseListInReverseOrder = {
+    "item_totally_deleted_799",
+    "item_daedalus",
+    "item_gungnir",
+    "item_tome_of_knowledge",
+    "item_necronomicon",
+    "item_wraith_pact",
+    "item_pipe",              -- already queued -> eternal_shroud replacement should dedupe cleanly!
+    "item_eternal_shroud",
+}
+local repCnt, remCnt = RV.SanitizePurchaseQueue(sanBot, nil)
+assertTrue(repCnt == 3 and remCnt == 4,
+    "SanitizePurchaseQueue replaces wraith_pact/gungnir/daedalus and deduplicates eternal_shroud against existing item_pipe")
+local hasShroud = false
+local pipeCount = 0
+for _, nm in ipairs(sanBot.purchaseListInReverseOrder) do
+    if nm == "item_eternal_shroud" or nm == "item_necronomicon" or nm == "item_totally_deleted_799" then hasShroud = true end
+    if nm == "item_pipe" then pipeCount = pipeCount + 1 end
+end
+assertTrue(not hasShroud, "Sanitized queue contains ZERO removed patch items")
+assertEq(pipeCount, 1, "SanitizePurchaseQueue deduplicates item_pipe instead of queuing two Pipes")
+
+-- 2. Quickbuy next-4 planned items preview & formatter
+local qbBot = Mock.NewUnit({
+    name = "npc_dota_hero_antimage", team = TEAM_RADIANT, pid = 1, gold = 500,
+    items = { [0] = newItem("item_boots") },
+})
+qbBot.currBuyingItemInPurchaseList = "item_power_treads"
+qbBot.purchaseListInReverseOrder = {
+    "item_greater_crit",
+    "item_black_king_bar",
+    "item_manta",
+    "item_bfury",
+    "item_power_treads",
+    "item_double_branches", -- virtual bundle skipped in Quickbuy preview
+}
+local preview = RV.GetQuickBuyPreview(qbBot, 4, nil)
+assertEq(#preview, 4, "GetQuickBuyPreview returns exactly next 4 real planned items")
+assertEq(preview[1].displayName, "Power Treads", "Quickbuy #1 is current target Power Treads")
+assertEq(preview[2].displayName, "Battle Fury", "Quickbuy #2 is Battle Fury")
+assertEq(preview[3].displayName, "Manta Style", "Quickbuy #3 is Manta Style")
+assertEq(preview[4].displayName, "BKB", "Quickbuy #4 is BKB")
+local planText = RV.FormatQuickBuyPlan(qbBot, 4, nil)
+assertTrue(string.find(planText, "Power Treads (400g left) -> Battle Fury -> Manta Style -> BKB", 1, true) ~= nil,
+    "FormatQuickBuyPlan prints exact remaining gold + next 4 items cleanly")
+
+-- 3. Item Completion Checker & Self-Healer (all 4 Dota 2 combine/slot failure modes!)
+-- 3a. Combine-lock unlock
+local lockUnlocked = false
+local lockedGauntlet = newItem("item_gauntlets")
+lockedGauntlet.IsCombineLocked = function() return true end
+local healBot = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_RADIANT, pid = 2, loc = Vector(0, 0, 0),
+    items = {
+        [0] = newItem("item_ring_of_protection"),
+        [1] = lockedGauntlet,
+        [2] = newItem("item_gauntlets"),
+        [3] = newItem("item_recipe_soul_ring"),
+    },
+})
+healBot.currBuyingItemInPurchaseList = "item_soul_ring"
+healBot.ActionImmediate_SetItemCombineLock = function(_, it, val)
+    if it == lockedGauntlet and val == false then lockUnlocked = true end
+end
+local actLock = RV.AuditAndHealIncompleteItems(healBot, nil, nil)
+assertEq(actLock, "unlocked_combine", "AuditAndHealIncompleteItems detects and unlocks combine-locked component")
+assertTrue(lockUnlocked, "ActionImmediate_SetItemCombineLock(item, false) invoked on locked component")
+
+-- 3b. Stash slot 9 (not slot 14!) courier dispatch
+local courierDispatched = false
+local mockCourier = { _state = COURIER_STATE_AT_BASE }
+local origGetCourierState = _G.GetCourierState
+_G.GetCourierState = function(c) return c and c._state or COURIER_STATE_IDLE end
+local stashBot = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_RADIANT, pid = 3, loc = Vector(1000, 1000, 0),
+    items = {
+        [0] = newItem("item_ring_of_protection"),
+        [1] = newItem("item_gauntlets"),
+        [2] = newItem("item_gauntlets"),
+        [9] = newItem("item_recipe_soul_ring"), -- slot 9 in stash!
+    },
+})
+stashBot.currBuyingItemInPurchaseList = "item_soul_ring"
+stashBot.ActionImmediate_Courier = function(_, c, cmd)
+    if c == mockCourier and cmd == COURIER_ACTION_TAKE_AND_TRANSFER_ITEMS then courierDispatched = true end
+end
+local actStash = RV.AuditAndHealIncompleteItems(stashBot, nil, mockCourier)
+assertEq(actStash, "dispatched_courier", "AuditAndHealIncompleteItems dispatches idle courier for component in Stash slot 9")
+assertTrue(courierDispatched, "Courier immediately dispatched to deliver stashed Soul Ring recipe")
+
+-- 3c. Full 9/9 inventory filler eviction to unblock final component delivery!
+local droppedName = nil
+local fullBot = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_RADIANT, pid = 4, loc = Vector(2000, 2000, 0),
+    items = {
+        [0] = newItem("item_ring_of_protection"),
+        [1] = newItem("item_gauntlets"),
+        [2] = newItem("item_gauntlets"),
+        [3] = newItem("item_boots"),
+        [4] = newItem("item_bfury"),
+        [5] = newItem("item_black_king_bar"),
+        [6] = newItem("item_manta"),
+        [7] = newItem("item_branches"),          -- disposable 50g filler blocking delivery!
+        [8] = newItem("item_tpscroll"),
+        [9] = newItem("item_recipe_soul_ring"),  -- waiting in stash!
+    },
+})
+fullBot.currBuyingItemInPurchaseList = "item_soul_ring"
+fullBot.DistanceFromFountain = function() return 4000 end
+fullBot.DistanceFromSecretShop = function() return 3000 end
+fullBot.Action_DropItem = function(_, it) droppedName = it and it:GetName() end
+local actEvict = RV.AuditAndHealIncompleteItems(fullBot, nil, mockCourier)
+assertEq(actEvict, "freed_slot", "AuditAndHealIncompleteItems evicts cheap filler when 9/9 full blocks completion")
+assertEq(droppedName, "item_branches", "Evicts lowest-cost non-component filler (item_branches), never core/TP/recipe parts")
+
+-- 3d. Dota 2 backpack auto-combine glitch recovery (all components in 0..8, recipe in backpack slot 6 -> swap into main!)
+local swappedA, swappedB = nil, nil
+local bpGlitchBot = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_RADIANT, pid = 5, loc = Vector(1500, 1500, 0),
+    items = {
+        [0] = newItem("item_ring_of_protection"),
+        [1] = newItem("item_gauntlets"),
+        [2] = newItem("item_gauntlets"),
+        [6] = newItem("item_recipe_soul_ring"), -- stuck in backpack!
+    },
+})
+bpGlitchBot.currBuyingItemInPurchaseList = "item_soul_ring"
+bpGlitchBot.ActionImmediate_SwapItems = function(_, a, b) swappedA, swappedB = a, b end
+local actSwap = RV.AuditAndHealIncompleteItems(bpGlitchBot, nil, nil)
+assertEq(actSwap, "swapped_to_combine", "AuditAndHealIncompleteItems swaps backpack component into main to force Dota 2 assembly")
+assertTrue(swappedA == 6 and swappedB >= 0 and swappedB <= 5, "Swapped slot 6 (backpack) into an empty main slot 0..5")
+
+-- 4. Orphaned half-built item recovery
+local orphBot = Mock.NewUnit({
+    name = "npc_dota_hero_antimage", team = TEAM_RADIANT, pid = 6,
+    items = {
+        [0] = newItem("item_yasha"),
+        [1] = newItem("item_diadem"),
+    },
+})
+orphBot.purchaseListInReverseOrder = {
+    "item_greater_crit",
+    "item_manta",          -- 2/3 components owned (~3100g invested!) -> should be promoted!
+    "item_black_king_bar", -- top of queue, 0 parts owned
+}
+local orphIdx, orphName = RV.FindOrphanedIncompleteTarget(orphBot, nil)
+assertEq(orphName, "item_manta", "FindOrphanedIncompleteTarget detects half-built Manta (Yasha+Diadem) and promotes it")
+assertEq(orphIdx, 2, "Returns exact queue index of orphaned incomplete item")
+
+-- 5. Ward Dispenser exact charge detection & backpack ward detection
+local sentryOnlyDispenser = newItem("item_ward_dispenser", { charges = 0, secondaryCharges = 2 })
+local dispBot = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, pid = 4,
+    items = { [7] = sentryOnlyDispenser }, -- sitting in backpack slot 7!
+})
+local fObs, fObsSlot, fSen, fSenSlot = WI.FindWardItems(dispBot)
+assertTrue(fObs == nil and fObsSlot == -1, "FindWardItems does NOT treat 0-Observer / 2-Sentry dispenser as an Observer Ward")
+assertTrue(fSen == sentryOnlyDispenser and fSenSlot == 7, "FindWardItems detects Sentry charges in backpack slot 7")
+
+-- 6. Pro Dust of Appearance (tree-agnostic, active Glimmer fade + vanished invis enemy + skips already-dusted)
+local dustBot = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 4, loc = Vector(0, 0, 0) })
+local glimmerEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_DIRE, pid = 5, loc = Vector(500, 0, 0), canBeSeen = true,
+    modifiers = { { name = "modifier_item_glimmer_cape_fade", rem = 4.0 } },
+})
+Mock.world.heroes = { dustBot, glimmerEnemy }
+Mock.world.currentBot = dustBot
+local popGlim, reasonGlim = WI.ShouldPopDust(dustBot)
+assertTrue(popGlim and reasonGlim == "active_invis_modifier", "ShouldPopDust immediately dusts enemy fading with Glimmer Cape regardless of trees")
+
+-- Already dusted enemy should NOT waste a second Dust!
+table.insert(glimmerEnemy._modifiers, { name = "modifier_item_dustofappearance", rem = 8.0 })
+local popAlready = WI.ShouldPopDust(dustBot)
+assertTrue(not popAlready, "ShouldPopDust does NOT waste Dust on an enemy already debuffed by Dust")
+
+-- Vanished Riki 1.2s ago at 750u (previously missed by OHA's 0.2-0.5s & <600u & #trees<5 bugs!)
+local vanishedRiki = Mock.NewUnit({
+    name = "npc_dota_hero_riki", team = TEAM_DIRE, pid = 5, loc = Vector(750, 0, 0), canBeSeen = false,
+})
+vanishedRiki._timeSinceSeen = 1.2
+Mock.world.heroes = { dustBot, vanishedRiki }
+Mock.world.players[TEAM_DIRE] = { 5 }
+Mock.world.selectedHeroes[5] = "npc_dota_hero_riki"
+local popVanish, reasonVanish = WI.ShouldPopDust(dustBot)
+assertTrue(popVanish and reasonVanish == "vanished_invis_enemy", "ShouldPopDust dusts vanished Riki within 980u up to 2.5s after disappearing")
+
+-- 7. Pro Smoke of Deceit (strict AND enemy+tower check + coordinated group smoke!)
+Mock.world.dotaTime = 900
+local smokeBot = Mock.NewUnit({ name = "npc_dota_hero_lion", team = TEAM_RADIANT, pid = 4, loc = Vector(-1000, -1000, 0), mode = BOT_MODE_TEAM_ROAM })
+local allyA = Mock.NewUnit({ name = "npc_dota_hero_axe", team = TEAM_RADIANT, pid = 2, loc = Vector(-900, -1000, 0), hp = 1400, maxHp = 1500 })
+local allyB = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, loc = Vector(-1100, -950, 0), hp = 1100, maxHp = 1200 })
+local enemyTowerNear = Mock.NewUnit({ name = "dota_badguys_tower1_mid", team = TEAM_DIRE, isHero = false, loc = Vector(-400, -1000, 0), canBeSeen = true })
+Mock.world.heroes = { smokeBot, allyA, allyB }
+Mock.world.towers[TEAM_DIRE] = { enemyTowerNear }
+Mock.world.currentBot = smokeBot
+
+local smNearTower, smReasonT = FS.ShouldPopSmokeNow(smokeBot)
+assertTrue(not smNearTower, "ShouldPopSmokeNow refuses to pop Smoke within 1200u of an enemy tower (fixes OHA or->and bug)")
+assertEq(smReasonT, "enemy_or_tower_nearby", "Exact refusal reason reported when enemy tower is nearby")
+
+-- Move enemy tower out of 1200u -> 3 healthy grouped allies pop Smoke cleanly!
+Mock.world.towers[TEAM_DIRE] = {}
+local smSafe, smReasonS = FS.ShouldPopSmokeNow(smokeBot)
+assertTrue(smSafe and smReasonS == "grouped_hunt_smoke", "ShouldPopSmokeNow pops Smoke when 0 enemies AND 0 towers nearby with >=3 grouped allies")
+
+-- Restore mock globals
+_G.GetItemComponents = origGetItemComp
+_G.GetItemCost = origGetItemCost
+_G.GetCourierState = origGetCourierState
+RV.ResetCache()
 end)()
 
 print(string.format("\n========================================"))

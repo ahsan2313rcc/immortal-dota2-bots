@@ -13,6 +13,8 @@ local okImmortalBB, ImmortalBuyback = pcall(require, GetScriptDirectory()..'/Imm
 if not okImmortalBB then ImmortalBuyback = nil end
 local okRV, RecipeVerifier = pcall(require, GetScriptDirectory()..'/ImmortalAI/recipe_verifier')
 if not okRV then RecipeVerifier = nil end
+local okWardIntel, WardIntel = pcall(require, GetScriptDirectory()..'/ImmortalAI/ward_intel')
+if not okWardIntel then WardIntel = nil end
 
 local X = {}
 
@@ -53,6 +55,11 @@ end
 for i = 1, #sPurchaseList
  do
 	bot.purchaseListInReverseOrder[i] = sPurchaseList[#sPurchaseList - i + 1]
+end
+
+if RecipeVerifier and RecipeVerifier.SanitizePurchaseQueue then
+	pcall(RecipeVerifier.SanitizePurchaseQueue, bot, Item)
+	pcall(RecipeVerifier.GetQuickBuyPreview, bot, 4, Item)
 end
 
 bot.sell_time = -90
@@ -774,8 +781,18 @@ function ItemPurchaseThink()
 		bot:ActionImmediate_PurchaseItem( "item_clarity" )
 	end
 
-	--辅助定位英雄购买辅助物品
-	if J.GetPosition(bot) >= 4
+	-- Proactive invis threat check (innate invis heroes + EnemyIntel observed Shadow Blade / Silver Edge / Glimmer Cape)
+	local hasInvisThreat = (Role['invisEnemyExist'] == true)
+		or (WardIntel ~= nil and WardIntel.HasInvisEnemyThreat ~= nil and WardIntel.HasInvisEnemyThreat(bot) == true)
+	if hasInvisThreat then
+		Role['invisEnemyExist'] = true
+	end
+
+	local botPos = J.GetPosition(bot)
+	local hasAnyFreeSlot = (Item.GetEmptyInventoryAmount(bot) >= 1 or Item.GetEmptyBackpackAmount(bot) >= 1)
+
+	--辅助定位英雄及三号位购买辅助/反隐物品
+	if botPos >= 4
 	then
 		if currentTime > 30 and not bot.hasBuyClarity
 			and botGold >= GetItemCost( "item_clarity" )
@@ -784,16 +801,20 @@ function ItemPurchaseThink()
 		then
 			bot.hasBuyClarity = true
 			bot:ActionImmediate_PurchaseItem( "item_clarity" )
-		elseif botLevel >= 5
-			and Role['invisEnemyExist'] == true
-			and buyBootsStatus == true
-			and botGold >= GetItemCost( "item_dust" )
-			and Item.GetEmptyInventoryAmount( bot ) >= 2
-			and Item.GetItemCharges( bot, "item_dust" ) <= 0
-			and botCourierValue == 0
-			and not J.HasItem(bot, 'item_ward_sentry')
-		then
-			bot:ActionImmediate_PurchaseItem( "item_dust" )
+		end
+	end
+
+	-- Pro Dust of Appearance buying: Pos 4, Pos 5 (up to 2), and Pos 3 (up to 1, Lv6+) whenever invis threat exists!
+	if hasInvisThreat
+		and hasAnyFreeSlot
+		and botGold >= GetItemCost("item_dust")
+		and currentTime > (bot._lastDustBuyAt or -999) + 6.0
+		and ((botPos >= 4 and botLevel >= 3 and Item.GetItemCharges(bot, "item_dust") < 2)
+			or (botPos == 3 and botLevel >= 6 and Item.GetItemCharges(bot, "item_dust") < 1))
+	then
+		local res = bot:ActionImmediate_PurchaseItem("item_dust")
+		if res == PURCHASE_ITEM_SUCCESS then
+			bot._lastDustBuyAt = currentTime
 		end
 	end
 
@@ -814,7 +835,7 @@ function ItemPurchaseThink()
 	then
 		local hasSlot = Item.GetEmptyInventoryAmount(bot) >= 1 or Item.GetEmptyBackpackAmount(bot) >= 1
 		if hasSlot and ImmortalItems and ImmortalItems.EvaluateProLaneSustain then
-			local okLS, sustainPick = pcall(ImmortalItems.EvaluateProLaneSustain, bot, J.GetPosition(bot), Item)
+			local okLS, sustainPick = pcall(ImmortalItems.EvaluateProLaneSustain, bot, botPos, Item)
 			if okLS and sustainPick and sustainPick.item then
 				if sustainPick.isSecret and bot:DistanceFromSecretShop() > 0 then
 					-- Queue Secret Shop sustain component (e.g. Ring of Health) on top of active list so courier fetches it!
@@ -835,66 +856,84 @@ function ItemPurchaseThink()
 		end
 	end
 
-	-- Observer and Sentry Wards
-	if J.GetPosition(bot) == 4 and DotaTime() > 300 and botWorth < 25000
+	-- Pro Observer & Sentry Ward Purchasing (both Pos 4 and Pos 5 keep wards off stock >= 1!)
+	if (botPos == 4 or botPos == 5)
+		and hasAnyFreeSlot
+		and currentTime > (bot._lastWardBuyAt or -999) + 3.5
 	then
-		local wardType = 'item_ward_sentry'
-
-		if GetItemStockCount(wardType) > 1
-		and botGold >= GetItemCost(wardType)
-		and Item.GetEmptyInventoryAmount(bot) >= 2
-		and Item.GetItemCharges(bot, wardType) < 1
-		and botCourierValue == 0
-		then
-			bot:ActionImmediate_PurchaseItem(wardType)
+		-- Count accurate Observer & Sentry charges including item_ward_dispenser
+		local myObsCharges = Item.GetItemCharges(bot, 'item_ward_observer')
+		local mySentryCharges = Item.GetItemCharges(bot, 'item_ward_sentry')
+		local dispSlot = bot:FindItemSlot('item_ward_dispenser')
+		if dispSlot >= 0 and dispSlot <= 14 then
+			local dispItem = bot:GetItemInSlot(dispSlot)
+			if dispItem ~= nil then
+				if dispItem.GetCurrentCharges then myObsCharges = myObsCharges + dispItem:GetCurrentCharges() end
+				if dispItem.GetSecondaryCharges then mySentryCharges = mySentryCharges + dispItem:GetSecondaryCharges() end
+			end
 		end
-	end
 
-	if J.GetPosition(bot) == 5 and botWorth < 25000
-	then
-		local wardType = 'item_ward_observer'
-
-		if GetItemStockCount(wardType) > 1
-		and botGold >= GetItemCost(wardType)
-		and Item.GetEmptyInventoryAmount(bot) >= 2
-		and Item.GetItemCharges(bot, wardType) < 2
-		and botCourierValue == 0
-		then
-			bot:ActionImmediate_PurchaseItem(wardType)
-		end
-	end
-
-	-- Smoke of Deceit
-	if J.GetPosition(bot) == 5 and botWorth < 10000
-	and Utils.CountBackpackEmptySpace(bot) >= 2
-	and GetItemStockCount('item_smoke_of_deceit') > 1
-	and botGold >= GetItemCost('item_smoke_of_deceit')
-	and Item.GetEmptyInventoryAmount(bot) >= 3
-	and Item.GetItemCharges(bot, 'item_smoke_of_deceit') == 0
-	and botCourierValue == 0
-	then
-		if DotaTime() < 0
-		and not initSmoke
-		then
-			local hasSmoke = false
-			for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES))
-			do
-				if J.IsValidHero(allyHero)
-				and J.IsNotSelf(bot, allyHero)
-				and J.HasItem(allyHero, 'item_smoke_of_deceit')
-				then
-					hasSmoke = true
+		-- Observer Wards (free! Never leave Observers capped in shop!)
+		local obsStock = GetItemStockCount('item_ward_observer')
+		local obsCap = (botPos == 5) and 2 or 1
+		if obsStock >= 1 and myObsCharges < obsCap then
+			local shouldBuyObs = (botPos == 5) or (obsStock >= 2) or (currentTime > 60)
+			if shouldBuyObs then
+				local res = bot:ActionImmediate_PurchaseItem('item_ward_observer')
+				if res == PURCHASE_ITEM_SUCCESS then
+					bot._lastWardBuyAt = currentTime
 				end
 			end
+		end
 
-			if not hasSmoke
-			then
-				bot:ActionImmediate_PurchaseItem('item_smoke_of_deceit')
+		-- Sentry Wards (for dewarding + invis enemies — start earlier at 1:30 vs invis, 3:00 normally!)
+		local sentryStock = GetItemStockCount('item_ward_sentry')
+		local sentryStartTime = hasInvisThreat and 90 or 180
+		local sentryCap = hasInvisThreat and 3 or 2
+		if currentTime >= sentryStartTime
+			and sentryStock >= 1
+			and mySentryCharges < sentryCap
+			and botGold >= GetItemCost('item_ward_sentry')
+			and currentTime > (bot._lastWardBuyAt or -999) + 3.5
+		then
+			local res = bot:ActionImmediate_PurchaseItem('item_ward_sentry')
+			if res == PURCHASE_ITEM_SUCCESS then
+				bot._lastWardBuyAt = currentTime
 			end
-		else
-			if not J.IsInLaningPhase()
+		end
+	end
+
+	-- Pro Smoke of Deceit Purchasing (Pos 5 & Pos 4, stock >= 1, team-deduped, works all game!)
+	if (botPos == 5 or botPos == 4)
+		and hasAnyFreeSlot
+		and GetItemStockCount('item_smoke_of_deceit') >= 1
+		and botGold >= GetItemCost('item_smoke_of_deceit')
+		and Item.GetItemCharges(bot, 'item_smoke_of_deceit') == 0
+		and currentTime > (bot._lastSmokeBuyAt or -999) + 12.0
+	then
+		local teamHasSmoke = false
+		for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+			if J.IsValidHero(allyHero)
+				and J.IsNotSelf(bot, allyHero)
+				and J.HasItem(allyHero, 'item_smoke_of_deceit')
 			then
-				bot:ActionImmediate_PurchaseItem('item_smoke_of_deceit')
+				teamHasSmoke = true
+				break
+			end
+		end
+
+		if not teamHasSmoke then
+			if currentTime < 0 and not initSmoke and botPos == 5 then
+				local res = bot:ActionImmediate_PurchaseItem('item_smoke_of_deceit')
+				if res == PURCHASE_ITEM_SUCCESS then
+					initSmoke = true
+					bot._lastSmokeBuyAt = currentTime
+				end
+			elseif currentTime >= 7 * 60 and (botPos == 5 or GetItemStockCount('item_smoke_of_deceit') >= 2) then
+				local res = bot:ActionImmediate_PurchaseItem('item_smoke_of_deceit')
+				if res == PURCHASE_ITEM_SUCCESS then
+					bot._lastSmokeBuyAt = currentTime
+				end
 			end
 		end
 	end
@@ -994,40 +1033,43 @@ function ItemPurchaseThink()
 		end
 	end
 
-	-- Ward slot management for supports (pos 4/5):
-	-- Move wards to backpack when not actively warding to free up a main slot.
-	-- Move them back to main inventory when entering ward mode.
-	if J.GetPosition(bot) >= 4 and currentTime > (bot._lastWardSwapTime or 0) + 3 then
-		local bIsWarding = botMode == BOT_MODE_WARD
-		local tWardNames = { 'item_ward_observer', 'item_ward_sentry', 'item_ward_dispenser' }
-
-		for _, wardName in ipairs(tWardNames) do
-			local wardSlot = bot:FindItemSlot(wardName)
-			if wardSlot >= 0 then
-				if bIsWarding then
-					-- Move ward from backpack (6-8) to main inventory if there's a free slot
-					if wardSlot >= 6 and wardSlot <= 8 then
-						for mainSlot = 0, 5 do
-							local mainItem = bot:GetItemInSlot(mainSlot)
-							if mainItem == nil then
-								bot:ActionImmediate_SwapItems(wardSlot, mainSlot)
-								bot._lastWardSwapTime = currentTime
-								break
+	-- Pro Utility Slot Management (Fixes Ward / Dust / Smoke backpack Catch-22 deadlock!):
+	-- Keep active Wards, Dust (vs invis), and Smoke in Main slots (0..5) whenever an empty slot
+	-- or cheaper non-core filler (< 450g) exists in Main, so bots can ACTUALLY plant wards and pop Dust/Smoke!
+	if currentTime > (bot._lastWardSwapTime or 0) + 2.5 then
+		local promoteList = { 'item_ward_observer', 'item_ward_sentry', 'item_ward_dispenser', 'item_smoke_of_deceit' }
+		if hasInvisThreat then
+			promoteList[#promoteList + 1] = 'item_dust'
+		end
+		local keepInMain = {
+			item_ward_observer = true, item_ward_sentry = true, item_ward_dispenser = true,
+			item_dust = true, item_smoke_of_deceit = true,
+		}
+		for _, utilName in ipairs(promoteList) do
+			local bpSlot = bot:FindItemSlot(utilName)
+			if bpSlot >= 6 and bpSlot <= 8 then
+				local targetMain = nil
+				local lowestCost = 450
+				for mainSlot = 0, 5 do
+					local mItem = bot:GetItemInSlot(mainSlot)
+					if mItem == nil then
+						targetMain = mainSlot
+						break
+					else
+						local mName = mItem:GetName()
+						if not keepInMain[mName] then
+							local c = GetItemCost(mName) or 9999
+							if c < lowestCost then
+								lowestCost = c
+								targetMain = mainSlot
 							end
 						end
 					end
-				else
-					-- Move ward from main inventory (0-5) to backpack if backpack has space
-					if wardSlot >= 0 and wardSlot <= 5 then
-						for bpSlot = 6, 8 do
-							local bpItem = bot:GetItemInSlot(bpSlot)
-							if bpItem == nil then
-								bot:ActionImmediate_SwapItems(wardSlot, bpSlot)
-								bot._lastWardSwapTime = currentTime
-								break
-							end
-						end
-					end
+				end
+				if targetMain ~= nil then
+					bot:ActionImmediate_SwapItems(bpSlot, targetMain)
+					bot._lastWardSwapTime = currentTime
+					break
 				end
 			end
 		end
@@ -1163,10 +1205,55 @@ function ItemPurchaseThink()
 		pcall(ImmortalItems.AdaptPurchaseList, bot, J.GetPosition(bot))
 	end
 
+	-- Proactively sanitize queue against removed/renamed patch items (runs every 8s or right after adaptation)
+	if RecipeVerifier and RecipeVerifier.SanitizePurchaseQueue
+		and (currentTime - (bot._lastQueueSanitizeAt or -999)) >= 8.0
+	then
+		bot._lastQueueSanitizeAt = currentTime
+		pcall(RecipeVerifier.SanitizePurchaseQueue, bot, Item)
+	end
+
 	if #bot.purchaseListInReverseOrder == 0 then
 		_resetCurrentTarget()
 		bot:SetNextItemPurchaseValue( 0 )
 		return
+	end
+
+	-- Keep Quickbuy next-4 planned items fresh & synced to native spectator next-item gold indicator
+	if RecipeVerifier and RecipeVerifier.GetQuickBuyPreview
+		and (currentTime - (bot._lastQuickBuySyncAt or -999)) >= 3.0
+	then
+		bot._lastQuickBuySyncAt = currentTime
+		local okQB, qbList = pcall(RecipeVerifier.GetQuickBuyPreview, bot, 4, Item)
+		if okQB and type(qbList) == "table" and qbList[1] then
+			if bot.currBuyingBasicItem == nil and qbList[1].remainingCost > 0 then
+				bot:SetNextItemPurchaseValue(qbList[1].remainingCost)
+			end
+			-- Staggered opening team-chat Quickbuy plan (only once, ~6-15s after horn, when a human ally is on team)
+			if not bot._immortalAnnouncedOpeningQB and currentTime > 5 + (bot:GetPlayerID() % 5) * 2.0 and currentTime < 30 then
+				bot._immortalAnnouncedOpeningQB = true
+				local hasHumanAlly = false
+				for _, pid in pairs(GetTeamPlayers(GetTeam()) or {}) do
+					if not IsPlayerBot(pid) then hasHumanAlly = true; break end
+				end
+				if hasHumanAlly and RecipeVerifier.FormatQuickBuyPlan then
+					local okF, planStr = pcall(RecipeVerifier.FormatQuickBuyPlan, bot, 4, Item)
+					if okF and type(planStr) == "string" then
+						bot:ActionImmediate_Chat(planStr, false)
+					end
+				end
+			end
+		end
+	end
+
+	-- Periodic Item Completion Checker & Self-Healer (unlocks combine-locks, clears 9/9 full-inv deadlocks,
+	-- dispatches stashed parts in slots 9..14, and heals Dota 2 backpack auto-combine glitches!)
+	if RecipeVerifier and RecipeVerifier.AuditAndHealIncompleteItems
+		and bot.currBuyingItemInPurchaseList ~= nil
+		and (currentTime - (bot._lastHealAuditAt or -999)) >= 1.8
+	then
+		bot._lastHealAuditAt = currentTime
+		pcall(RecipeVerifier.AuditAndHealIncompleteItems, bot, Item, bot.theCourier)
 	end
 
 	-- Only skip raw boots of speed when we already have ANY boots.
@@ -1179,6 +1266,21 @@ function ItemPurchaseThink()
 	if bot.currBuyingItemInPurchaseList == nil
 	and #bot.currBuyingBasicItemList == 0
 	then
+		-- Sanitize any newly-promoted items before picking target
+		if RecipeVerifier and RecipeVerifier.SanitizePurchaseQueue then
+			pcall(RecipeVerifier.SanitizePurchaseQueue, bot, Item)
+		end
+
+		-- Orphaned half-built item recovery: if bot already owns >=2 parts (>=450g) of a queued
+		-- incomplete item, promote it to top so the hero finishes what it started!
+		if RecipeVerifier and RecipeVerifier.FindOrphanedIncompleteTarget then
+			local okOrph, orphIdx = pcall(RecipeVerifier.FindOrphanedIncompleteTarget, bot, Item)
+			if okOrph and type(orphIdx) == "number" and orphIdx >= 1 and orphIdx < #bot.purchaseListInReverseOrder then
+				local promoted = table.remove(bot.purchaseListInReverseOrder, orphIdx)
+				bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder + 1] = promoted
+			end
+		end
+
 		-- Skip duplicate basic boots AND any items removed/invalid in the current Dota 2 patch
 		while #bot.purchaseListInReverseOrder > 0 do
 			local nextItem = bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder]
@@ -1191,8 +1293,14 @@ function ItemPurchaseThink()
 				print("[Purchase] Skipping "..nextItem.." — already have boots")
 				bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder] = nil
 			elseif RecipeVerifier and not RecipeVerifier.IsItemValidInCurrentPatch(nextItem, Item) then
-				print("[Purchase] Skipping "..tostring(nextItem).." — not valid in current patch")
-				bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder] = nil
+				local rep = RecipeVerifier.ResolveValidItemOrReplacement and RecipeVerifier.ResolveValidItemOrReplacement(nextItem, Item)
+				if rep then
+					bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder] = rep
+					break
+				else
+					print("[Purchase] Skipping "..tostring(nextItem).." — not valid in current patch")
+					bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder] = nil
+				end
 			else
 				break
 			end
@@ -1222,6 +1330,10 @@ function ItemPurchaseThink()
 		bot.currBuyingRequiredCounts = exactReqCounts or _buildRequiredCounts(bot.currBuyingBasicItemRefList)
 		-- proactively drop already-satisfied components to avoid overbuying
 		_popIfNoLongerNeeded()
+		-- Refresh Quickbuy preview immediately upon selecting new target
+		if RecipeVerifier and RecipeVerifier.GetQuickBuyPreview then
+			pcall(RecipeVerifier.GetQuickBuyPreview, bot, 4, Item)
+		end
 	end
 
 	-- Helper: safely remove a specific item from purchaseListInReverseOrder (even if counter-items were inserted above it!)
@@ -1242,8 +1354,8 @@ function ItemPurchaseThink()
 		rev[#rev] = nil
 	end
 
-	-- Anti-stash-full deadlock: if stash slot 14 is full and courier is idle/at base, dispatch it immediately!
-	if bot:GetItemInSlot(14) ~= nil and bot.theCourier ~= nil and GetCourierState(bot.theCourier) == COURIER_STATE_AT_BASE then
+	-- Anti-stash deadlock across ALL stash slots 9..14 (not just slot 14!):
+	if botStashValue > 0 and bot.theCourier ~= nil and GetCourierState(bot.theCourier) == COURIER_STATE_AT_BASE then
 		bot:ActionImmediate_Courier(bot.theCourier, COURIER_ACTION_TAKE_AND_TRANSFER_ITEMS)
 	end
 
@@ -1262,54 +1374,84 @@ function ItemPurchaseThink()
 				and Item.IsItemInTargetHero(currTarget, Utils.GetLoneDruid(bot).bear)
 			)
 
-		-- Fast anti-deadlock timeout: never hoard gold for 3 minutes on an uncompletable item!
-		local maxWaitTicks = (GetGameMode() == GAMEMODE_ARDM) and 10 or 16
-		if isDone or bot.countInvCheck >= maxWaitTicks then
+		-- Fast anti-deadlock timeout (never tick down while courier is actively flying components to hero!)
+		local maxWaitTicks = (GetGameMode() == GAMEMODE_ARDM) and 10 or 18
+		if isDone or (bot.countInvCheck >= maxWaitTicks and botCourierValue == 0) then
+			local completedBigItem = isDone and realTarget and (GetItemCost(realTarget) or 0) >= 2000
 			bot.countInvCheck = 0
 			bot.rebuildCount = 0
 			_removeFromPurchaseQueue(currTarget)
 			_resetCurrentTarget()
-		elseif currentTime > bot.lastInvCheck + 1.0 then
-			bot.lastInvCheck = currentTime
-			local isOutfit = currTarget and string.find(currTarget, "_outfit") ~= nil
-			if isOutfit then
-				-- Outfits are early bundles; once their basic list is empty, advance cleanly after a brief 4s check!
-				bot.countInvCheck = bot.countInvCheck + 4
-			elseif bot.rebuildCount < 2 and botCourierValue == 0 and botName ~= "npc_dota_hero_lone_druid" then
-				bot.rebuildCount = bot.rebuildCount + 1
-				-- Live patch-proof verification: re-query Valve's GetItemComponents() & exact owned inventory!
-				if RecipeVerifier and RecipeVerifier.VerifyItemCompletion then
-					local diag = RecipeVerifier.VerifyItemCompletion(currTarget, bot, bot.currBuyingBasicItemRefList, Item)
-					if not diag.valid or diag.completed then
-						bot.countInvCheck = maxWaitTicks
-					elseif diag.missing and #diag.missing > 0 then
-						bot.currBuyingBasicItemList = diag.missing
-						bot.currBuyingRequiredCounts = diag.reqCounts
-						_popIfNoLongerNeeded()
-					else
-						bot.countInvCheck = bot.countInvCheck + 2
-					end
-				else
-					local refList = bot.currBuyingBasicItemRefList or {}
-					local neededMap = _buildRequiredCounts(refList)
-					local missingList = {}
-					for compName, reqCnt in pairs(neededMap) do
-						local ownedCnt = _countOwnedEverywhere(bot, compName)
-						for _ = ownedCnt + 1, reqCnt do
-							missingList[#missingList + 1] = compName
-						end
-					end
-					if #missingList > 0 then
-						bot.currBuyingBasicItemList = missingList
-						bot.currBuyingRequiredCounts = neededMap
-						_popIfNoLongerNeeded()
-					else
-						bot.countInvCheck = bot.countInvCheck + 2
+			-- Announce updated next-4 Quickbuy plan cleanly in team chat when completing a major core item (>= 2000g)
+			if completedBigItem and RecipeVerifier and RecipeVerifier.FormatQuickBuyPlan then
+				local hasHumanAlly = false
+				for _, pid in pairs(GetTeamPlayers(GetTeam()) or {}) do
+					if not IsPlayerBot(pid) then hasHumanAlly = true; break end
+				end
+				if hasHumanAlly then
+					local okF, planStr = pcall(RecipeVerifier.FormatQuickBuyPlan, bot, 4, Item)
+					if okF and type(planStr) == "string" then
+						bot:ActionImmediate_Chat(planStr, false)
 					end
 				end
+			end
+		elseif currentTime > bot.lastInvCheck + 1.0 then
+			bot.lastInvCheck = currentTime
+			-- Always run completion healer before deciding an item is missing or stuck!
+			local healAct = "none"
+			if RecipeVerifier and RecipeVerifier.AuditAndHealIncompleteItems then
+				local okH, act = pcall(RecipeVerifier.AuditAndHealIncompleteItems, bot, Item, bot.theCourier)
+				if okH and type(act) == "string" then healAct = act end
+			end
+			if healAct == "completed" then
+				bot.countInvCheck = maxWaitTicks
+			elseif healAct == "unlocked_combine" or healAct == "freed_slot" or healAct == "swapped_to_combine" or healAct == "dispatched_courier" or healAct == "refreshed_recipe" then
+				-- Give the game engine 1 tick to process the combine / courier action!
+				bot.lastInvCheck = currentTime
 			else
-				-- Always advance anti-deadlock counter so a stuck item NEVER freezes purchasing forever!
-				bot.countInvCheck = bot.countInvCheck + 2
+				local isOutfit = currTarget and string.find(currTarget, "_outfit") ~= nil
+				if isOutfit then
+					-- Outfits are early bundles; once their basic list is empty, advance cleanly after a brief 4s check!
+					bot.countInvCheck = bot.countInvCheck + 4
+				elseif botCourierValue > 0 then
+					-- Courier is actively delivering components! Do NOT abandon the item while courier is in flight.
+					bot.lastInvCheck = currentTime
+				elseif bot.rebuildCount < 2 and botName ~= "npc_dota_hero_lone_druid" then
+					bot.rebuildCount = bot.rebuildCount + 1
+					-- Live patch-proof verification: re-query Valve's GetItemComponents() & exact owned inventory!
+					if RecipeVerifier and RecipeVerifier.VerifyItemCompletion then
+						local diag = RecipeVerifier.VerifyItemCompletion(currTarget, bot, bot.currBuyingBasicItemRefList, Item)
+						if not diag.valid or diag.completed then
+							bot.countInvCheck = maxWaitTicks
+						elseif diag.missing and #diag.missing > 0 then
+							bot.currBuyingBasicItemList = diag.missing
+							bot.currBuyingRequiredCounts = diag.reqCounts
+							_popIfNoLongerNeeded()
+						else
+							bot.countInvCheck = bot.countInvCheck + 2
+						end
+					else
+						local refList = bot.currBuyingBasicItemRefList or {}
+						local neededMap = _buildRequiredCounts(refList)
+						local missingList = {}
+						for compName, reqCnt in pairs(neededMap) do
+							local ownedCnt = _countOwnedEverywhere(bot, compName)
+							for _ = ownedCnt + 1, reqCnt do
+								missingList[#missingList + 1] = compName
+							end
+						end
+						if #missingList > 0 then
+							bot.currBuyingBasicItemList = missingList
+							bot.currBuyingRequiredCounts = neededMap
+							_popIfNoLongerNeeded()
+						else
+							bot.countInvCheck = bot.countInvCheck + 2
+						end
+					end
+				else
+					-- Always advance anti-deadlock counter so a stuck item NEVER freezes purchasing forever!
+					bot.countInvCheck = bot.countInvCheck + 2
+				end
 			end
 		end
 	elseif #bot.currBuyingBasicItemList > 0

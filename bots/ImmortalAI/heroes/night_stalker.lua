@@ -170,7 +170,7 @@ return {
             early = { "item_bottle", "item_magic_wand", "item_bracer", "item_phase_boots" },
             midAhead = { "item_blink", "item_echo_sabre", "item_black_king_bar", "item_harpoon" },
             midEven = { "item_blade_mail", "item_blink", "item_black_king_bar", "item_shivas_guard" },
-            midBehind = { "item_blade_mail", "item_eternal_shroud", "item_black_king_bar", "item_blink" },
+            midBehind = { "item_blade_mail", "item_pipe", "item_black_king_bar", "item_blink" },
             late = { "item_shivas_guard", "item_assault", "item_overwhelming_blink", "item_abyssal_blade" },
             situationalCounters = {
                 vsMagicBurst = { "item_black_king_bar", "item_mage_slayer" },
@@ -305,7 +305,7 @@ return {
             midBehind = { "item_blade_mail", "item_blink", "item_black_king_bar", "item_pipe" },
             late = { "item_nullifier", "item_abyssal_blade", "item_assault", "item_refresher" },
             situationalCounters = {
-                vsMagicBurst = { "item_pipe", "item_eternal_shroud" },
+                vsMagicBurst = { "item_pipe", "item_mage_slayer" },
                 vsPhysicalBurst = { "item_crimson_guard", "item_shivas_guard" },
                 vsEvasion = { "item_bloodthorn", "item_monkey_king_bar" },
                 vsPassives = { "item_silver_edge" },

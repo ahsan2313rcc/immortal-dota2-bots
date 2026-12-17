@@ -62,31 +62,38 @@ function GetDesireHelper()
 	SentryWard = nil
 	bPriorDeward = false
 
-    for i = 0, 5 do
-        local hItem = bot:GetItemInSlot(i)
-        if hItem then
-            local sItemName = hItem:GetName()
-            if sItemName == 'item_ward_observer' or sItemName == 'item_ward_dispenser' then
-                ObserverWard = hItem
-				break
-            end
-        end
-    end
+	local obsSlot, sentrySlot = -1, -1
+	if WardIntel and WardIntel.FindWardItems then
+		ObserverWard, obsSlot, SentryWard, sentrySlot = WardIntel.FindWardItems(bot)
+	else
+		for i = 0, 8 do
+			local hItem = bot:GetItemInSlot(i)
+			if hItem then
+				local sItemName = hItem:GetName()
+				local pCh = (hItem.GetCurrentCharges and hItem:GetCurrentCharges()) or 1
+				local sCh = (hItem.GetSecondaryCharges and hItem:GetSecondaryCharges()) or 0
+				if (sItemName == 'item_ward_observer' or sItemName == 'item_ward_dispenser') and pCh > 0 and ObserverWard == nil then
+					ObserverWard = hItem
+					obsSlot = i
+				end
+				if ((sItemName == 'item_ward_sentry' and pCh > 0) or (sItemName == 'item_ward_dispenser' and sCh > 0)) and SentryWard == nil then
+					SentryWard = hItem
+					sentrySlot = i
+				end
+			end
+		end
+	end
 
-	for i = 0, 5 do
-        local hItem = bot:GetItemInSlot(i)
-        if hItem then
-            local sItemName = hItem:GetName()
-            if sItemName == 'item_ward_sentry' or sItemName == 'item_ward_dispenser' then
-                SentryWard = hItem
-				break
-            end
-        end
-    end
+	local function _wardUsable(hWard, wSlot)
+		if hWard == nil then return false end
+		-- Wards in backpack (6..8) will be swapped into main (0..5) as soon as Think() runs!
+		if wSlot >= 6 and wSlot <= 8 then return true end
+		return J.CanCastAbility(hWard)
+	end
 
 	-- Priority 1: Prior-Knowledge Sentry Deward (enemy ward-drop spy / early ally Obs death / habitual cliff)
-	if J.CanCastAbility(SentryWard) and WardIntel and WardIntel.GetPriorKnowledgeDewardSpot then
-		local okD, dewardSpot = pcall(WardIntel.GetPriorKnowledgeDewardSpot, bot, 2000)
+	if _wardUsable(SentryWard, sentrySlot) and WardIntel and WardIntel.GetPriorKnowledgeDewardSpot then
+		local okD, dewardSpot = pcall(WardIntel.GetPriorKnowledgeDewardSpot, bot, 2200)
 		if okD and dewardSpot and dewardSpot.location
 		and (not X.IsEnemyCloserToWardLocation(dewardSpot.location) or J.IsRealInvisible(bot))
 		and not W.IsOtherWardClose(dewardSpot.location, 'npc_dota_sentry_wards', 850, true, false)
@@ -98,7 +105,7 @@ function GetDesireHelper()
 	end
 
 	-- Priority 2: Smart Observer Ward Placement (maximizes vision elevation/sightlines & next-fight relevance!)
-	if J.CanCastAbility(ObserverWard) then
+	if _wardUsable(ObserverWard, obsSlot) then
 		local now = DotaTime()
 		local keepLocked = hTargetSpot ~= nil and hTargetSpot.location ~= nil
 			and (not bPriorDeward)
@@ -126,7 +133,7 @@ function GetDesireHelper()
 			end
 
 			if now > fLastWardPlantTime + 1.0 then
-				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 4200 then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 5000 then
 					return BOT_MODE_DESIRE_VERYHIGH
 				end
 			end
@@ -134,12 +141,12 @@ function GetDesireHelper()
 	end
 
     -- Priority 3: Standard OHA Sentry Ward spots
-    if J.CanCastAbility(SentryWard) then
+    if _wardUsable(SentryWard, sentrySlot) then
         local hPossibleSentryWardSpots = W.GetPossibleSentryWardSpots(bot)
         hTargetSpot = W.GetClosestSentryWardSpot(bot, hPossibleSentryWardSpots)
 		if hTargetSpot and (not X.IsEnemyCloserToWardLocation(hTargetSpot.location) or J.IsRealInvisible(bot)) then
 			if DotaTime() > fLastWardPlantTime + 1.0 then
-				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 3200 then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= 3600 then
 					return BOT_MODE_DESIRE_VERYHIGH
 				end
 			end
@@ -147,6 +154,38 @@ function GetDesireHelper()
     end
 
 	return BOT_MODE_DESIRE_NONE
+end
+
+local function _ensureWardInMainSlot(hWard)
+	if hWard == nil then return false end
+	local wName = hWard:GetName()
+	local wSlot = bot:FindItemSlot(wName)
+	if wSlot >= 0 and wSlot <= 5 then return true end
+	if wSlot >= 6 and wSlot <= 8 then
+		local bestMain = nil
+		local lowestCost = math.huge
+		for mainSlot = 0, 5 do
+			local mItem = bot:GetItemInSlot(mainSlot)
+			if mItem == nil then
+				bestMain = mainSlot
+				break
+			else
+				local mName = mItem:GetName()
+				if mName ~= 'item_ward_observer' and mName ~= 'item_ward_sentry' and mName ~= 'item_ward_dispenser' then
+					local c = GetItemCost(mName) or 9999
+					if c < lowestCost then
+						lowestCost = c
+						bestMain = mainSlot
+					end
+				end
+			end
+		end
+		if bestMain ~= nil then
+			bot:ActionImmediate_SwapItems(wSlot, bestMain)
+			return false -- wait 1 tick for swap / backpack cooldown
+		end
+	end
+	return false
 end
 
 function Think()
@@ -161,77 +200,104 @@ function Think()
 
 	if hTargetSpot then
 		-- If prior-knowledge deward was chosen, prioritize planting Sentry first!
-		if bPriorDeward and SentryWard and J.CanCastAbility(SentryWard) then
-			if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nSentryWardCastRange then
-				if SentryWard:GetName() == 'item_ward_sentry' then
-					bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location)
-				else
-					if SentryWard:GetToggleState() == true then
-						bot:Action_UseAbilityOnEntity(SentryWard, bot)
-						return
-					else
+		if bPriorDeward and SentryWard then
+			if not _ensureWardInMainSlot(SentryWard) then
+				bot:Action_MoveToLocation(hTargetSpot.location)
+				return
+			end
+			if J.CanCastAbility(SentryWard) then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nSentryWardCastRange then
+					if SentryWard:GetName() == 'item_ward_sentry' then
 						bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location)
+					else
+						if SentryWard:GetToggleState() == true then
+							bot:Action_UseAbilityOnEntity(SentryWard, bot)
+							return
+						else
+							bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location)
+						end
 					end
+					fLastWardPlantTime = DotaTime()
+					if WardIntel and WardIntel.MarkSwept then
+						pcall(WardIntel.MarkSwept, bot:GetTeam(), hTargetSpot.location)
+					end
+					bPriorDeward = false
+					return
+				else
+					bot:Action_MoveToLocation(hTargetSpot.location)
+					return
 				end
-				fLastWardPlantTime = DotaTime()
-				if WardIntel and WardIntel.MarkSwept then
-					pcall(WardIntel.MarkSwept, bot:GetTeam(), hTargetSpot.location)
-				end
-				bPriorDeward = false
-				return
 			else
 				bot:Action_MoveToLocation(hTargetSpot.location)
 				return
 			end
 		end
 
-		if ObserverWard and J.CanCastAbility(ObserverWard) then
-			if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nObserverWardCastRange then
-				if ObserverWard:GetName() == 'item_ward_observer' then
-					bot:Action_UseAbilityOnLocation(ObserverWard, hTargetSpot.location)
-				else
-					if ObserverWard:GetToggleState() == false then
-						bot:Action_UseAbilityOnEntity(ObserverWard, bot)
-						return
-					else
+		if ObserverWard then
+			if not _ensureWardInMainSlot(ObserverWard) then
+				bot:Action_MoveToLocation(hTargetSpot.location)
+				return
+			end
+			if J.CanCastAbility(ObserverWard) then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nObserverWardCastRange then
+					if ObserverWard:GetName() == 'item_ward_observer' then
 						bot:Action_UseAbilityOnLocation(ObserverWard, hTargetSpot.location)
+					else
+						if ObserverWard:GetToggleState() == false then
+							bot:Action_UseAbilityOnEntity(ObserverWard, bot)
+							return
+						else
+							bot:Action_UseAbilityOnLocation(ObserverWard, hTargetSpot.location)
+						end
 					end
-				end
 
-				fLastWardPlantTime = DotaTime()
-				hTargetSpot.plant_time_obs = DotaTime()
-				bot._immortalWardLockUntil = -999
-				return
+					fLastWardPlantTime = DotaTime()
+					hTargetSpot.plant_time_obs = DotaTime()
+					bot._immortalWardLockUntil = -999
+					return
+				else
+					bot:Action_MoveToLocation(hTargetSpot.location)
+					return
+				end
 			else
 				bot:Action_MoveToLocation(hTargetSpot.location)
 				return
 			end
 		end
 
-		if SentryWard and J.CanCastAbility(SentryWard) then
-			if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nSentryWardCastRange then
-				local fLength = 0
-				if W.IsOtherWardClose(hTargetSpot.location, 'npc_dota_observer_wards', 300, true, false) then
-					fLength = 30
-				end
-
-				if SentryWard:GetName() == 'item_ward_sentry' then
-					bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location + RandomVector(fLength))
-				else
-					if SentryWard:GetToggleState() == true then
-						bot:Action_UseAbilityOnEntity(SentryWard, bot)
-						return
-					else
-						bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location + RandomVector(fLength))
-					end
-				end
-
-				fLastWardPlantTime = DotaTime()
-				hTargetSpot.plant_time_sentry = DotaTime()
-				if WardIntel and WardIntel.MarkSwept then
-					pcall(WardIntel.MarkSwept, bot:GetTeam(), hTargetSpot.location)
-				end
+		if SentryWard then
+			if not _ensureWardInMainSlot(SentryWard) then
+				bot:Action_MoveToLocation(hTargetSpot.location)
 				return
+			end
+			if J.CanCastAbility(SentryWard) then
+				if GetUnitToLocationDistance(bot, hTargetSpot.location) <= nSentryWardCastRange then
+					local fLength = 0
+					if W.IsOtherWardClose(hTargetSpot.location, 'npc_dota_observer_wards', 300, true, false) then
+						fLength = 30
+					end
+
+					if SentryWard:GetName() == 'item_ward_sentry' then
+						bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location + RandomVector(fLength))
+					else
+						if SentryWard:GetToggleState() == true then
+							bot:Action_UseAbilityOnEntity(SentryWard, bot)
+							return
+						else
+							bot:Action_UseAbilityOnLocation(SentryWard, hTargetSpot.location + RandomVector(fLength))
+						end
+					end
+
+					fLastWardPlantTime = DotaTime()
+					hTargetSpot.plant_time_sentry = DotaTime()
+					if WardIntel and WardIntel.MarkSwept then
+						pcall(WardIntel.MarkSwept, bot:GetTeam(), hTargetSpot.location)
+					end
+					return
+				else
+					bot:Action_MoveToLocation(hTargetSpot.location)
+					return
+				end
 			else
 				bot:Action_MoveToLocation(hTargetSpot.location)
 				return

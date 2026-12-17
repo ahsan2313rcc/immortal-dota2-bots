@@ -305,7 +305,7 @@ return {
             midBehind = { "item_vladmir", "item_black_king_bar", "item_assault", "item_harpoon" },
             late = { "item_abyssal_blade", "item_nullifier", "item_assault", "item_bloodthorn" },
             situationalCounters = {
-                vsMagicBurst = { "item_pipe", "item_eternal_shroud" },
+                vsMagicBurst = { "item_pipe", "item_mage_slayer" },
                 vsPhysicalBurst = { "item_crimson_guard", "item_shivas_guard" },
                 vsEvasion = { "item_bloodthorn", "item_monkey_king_bar" },
                 vsPassives = { "item_silver_edge" },

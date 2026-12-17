@@ -62,7 +62,7 @@ local HARD_DISABLES = setOf({
     "primal_beast_pulverize", "marci_dispose", "snapfire_firesnap_cookie",
     "hoodwink_bushwhack", "dark_willow_bramble_maze", "dark_willow_terrorize",
     "bex_eldritch_grasp", "bex_cosmic_horrors", "bex_madness", "bex_mouth_of_madness",
-    "item_sheepstick", "item_abyssal_blade", "item_rod_of_atos", "item_gungnir",
+    "item_sheepstick", "item_abyssal_blade", "item_rod_of_atos", "item_gungir",
     "item_cyclone", "item_wind_waker",
 })
 

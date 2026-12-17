@@ -41,7 +41,7 @@ return {
             midBehind = { "item_dragon_lance", "item_hurricane_pike", "item_black_king_bar", "item_satanic" },
             late = { "item_greater_crit", "item_satanic", "item_butterfly", "item_swift_blink" },
             situationalCounters = {
-                vsMagicBurst = { "item_black_king_bar", "item_eternal_shroud" },
+                vsMagicBurst = { "item_black_king_bar", "item_pipe" },
                 vsPhysicalBurst = { "item_butterfly", "item_satanic" },
                 vsEvasion = { "item_monkey_king_bar", "item_bloodthorn" },
                 vsPassives = { "item_silver_edge" },
@@ -173,7 +173,7 @@ return {
             midBehind = { "item_cyclone", "item_manta", "item_black_king_bar", "item_skadi" },
             late = { "item_greater_crit", "item_butterfly", "item_satanic", "item_swift_blink" },
             situationalCounters = {
-                vsMagicBurst = { "item_black_king_bar", "item_eternal_shroud" },
+                vsMagicBurst = { "item_black_king_bar", "item_pipe" },
                 vsPhysicalBurst = { "item_butterfly", "item_satanic" },
                 vsEvasion = { "item_monkey_king_bar", "item_bloodthorn" },
                 vsPassives = { "item_silver_edge" },
@@ -301,11 +301,11 @@ return {
             starting = { "item_tango", "item_circlet", "item_magic_stick", "item_branches", "item_branches" },
             early = { "item_magic_wand", "item_bracer", "item_phase_boots" },
             midAhead = { "item_sange_and_yasha", "item_black_king_bar", "item_shivas_guard", "item_refresher" },
-            midEven = { "item_eternal_shroud", "item_black_king_bar", "item_sange_and_yasha", "item_shivas_guard" },
-            midBehind = { "item_eternal_shroud", "item_black_king_bar", "item_pipe", "item_lotus_orb" },
+            midEven = { "item_pipe", "item_black_king_bar", "item_sange_and_yasha", "item_shivas_guard" },
+            midBehind = { "item_mage_slayer", "item_black_king_bar", "item_pipe", "item_lotus_orb" },
             late = { "item_refresher", "item_satanic", "item_butterfly", "item_shivas_guard" },
             situationalCounters = {
-                vsMagicBurst = { "item_pipe", "item_eternal_shroud" },
+                vsMagicBurst = { "item_pipe", "item_mage_slayer" },
                 vsPhysicalBurst = { "item_crimson_guard", "item_shivas_guard" },
                 vsEvasion = { "item_bloodthorn", "item_monkey_king_bar" },
                 vsPassives = { "item_silver_edge" },

@@ -512,4 +512,108 @@ function FS.ExecuteSmokeDirective(bot, dir)
     return false
 end
 
+--------------------------------------------------------------------------------
+-- 6. Pro Smoke of Deceit Trigger (Fixes OHA's `or` -> `and` safety bug and
+--    lets supports reliably pop Smoke with grouped allies for ganks/Roshan/invades!)
+--------------------------------------------------------------------------------
+function FS.ShouldPopSmokeNow(bot)
+    if not bot or not bot.IsAlive or not bot:IsAlive() then return false, "dead" end
+    if bot.HasModifier and bot:HasModifier("modifier_smoke_of_deceit") then
+        return false, "already_smoked"
+    end
+
+    local SAFE_RADIUS = 1200
+    local SMOKE_AOE = 1050
+
+    -- Strict safety: BOTH 0 visible enemy heroes AND 0 enemy towers within 1200u!
+    local nearEnemies = (bot.GetNearbyHeroes and bot:GetNearbyHeroes(SAFE_RADIUS, true, BOT_MODE_NONE)) or {}
+    local nearTowers = (bot.GetNearbyTowers and bot:GetNearbyTowers(SAFE_RADIUS, true)) or {}
+    if #nearEnemies > 0 or #nearTowers > 0 then
+        return false, "enemy_or_tower_nearby"
+    end
+
+    -- Collect healthy non-illusion allies within Smoke AoE (1050u)
+    local nearAllies = (bot.GetNearbyHeroes and bot:GetNearbyHeroes(SMOKE_AOE, false, BOT_MODE_NONE)) or {}
+    local groupedCount = 0
+    for i = 1, #nearAllies do
+        local a = nearAllies[i]
+        if a ~= nil and a ~= bot and a.IsAlive and a:IsAlive()
+            and (not a.IsIllusion or not a:IsIllusion())
+            and (not a.HasModifier or not a:HasModifier("modifier_smoke_of_deceit"))
+        then
+            local aEnemies = (a.GetNearbyHeroes and a:GetNearbyHeroes(SAFE_RADIUS, true, BOT_MODE_NONE)) or {}
+            local aTowers = (a.GetNearbyTowers and a:GetNearbyTowers(SAFE_RADIUS, true)) or {}
+            if #aEnemies > 0 or #aTowers > 0 then
+                return false, "ally_near_enemy_or_tower"
+            end
+            local aMax = (a.GetMaxHealth and a:GetMaxHealth()) or 1
+            local aHpPct = (a.GetHealth and a:GetHealth() / math.max(1, aMax)) or 1.0
+            if aHpPct >= 0.50 then
+                groupedCount = groupedCount + 1
+            end
+        end
+    end
+
+    local now = getNow()
+
+    -- Pre-game smoke out of fountain (-55..-15) with >= 2 teammates for deep ward / rune contest
+    if now < -10 and now > -58 and groupedCount >= 2 then
+        return true, "pregame_group_smoke"
+    end
+
+    -- Need at least 2 nearby healthy allies (>= 3 heroes total smoked together!)
+    if groupedCount < 2 then
+        return false, "not_enough_allies"
+    end
+
+    -- Do not waste smoke while defending own base/ancient
+    if GetAncient and bot.GetTeam then
+        local ownAnc = GetAncient(bot:GetTeam())
+        if ownAnc and U.Dist2D(bot:GetLocation(), ownAnc:GetLocation()) < 2600 then
+            -- Allow only if leaving fountain for a coordinated smoke plan or Roshan!
+            local mode = (bot.GetActiveMode and bot:GetActiveMode()) or 0
+            local dir = FS.GetSmokeDirective(bot)
+            if mode ~= BOT_MODE_ROSHAN and not (dir and dir.action == "pop_smoke") then
+                return false, "inside_base"
+            end
+        end
+    end
+
+    -- 1. Active ImmortalAI Smoke Rally plan ready to pop
+    local dir = FS.GetSmokeDirective(bot)
+    if dir and dir.action == "pop_smoke" then
+        return true, "smoke_plan_rally"
+    end
+
+    local mode = (bot.GetActiveMode and bot:GetActiveMode()) or 0
+
+    -- 2. Heading to Roshan with >= 3 heroes (far enough from pit that smoke conceals approach)
+    if mode == BOT_MODE_ROSHAN then
+        return true, "roshan_approach_smoke"
+    end
+
+    -- 3. Grouped hunting / roaming / invading past 7:00
+    if now >= 7 * 60 and (
+        mode == BOT_MODE_ROAM
+        or mode == BOT_MODE_TEAM_ROAM
+        or mode == BOT_MODE_GANK
+        or mode == BOT_MODE_ATTACK
+        or (now >= 12 * 60 and (
+            mode == BOT_MODE_PUSH_TOWER_TOP
+            or mode == BOT_MODE_PUSH_TOWER_MID
+            or mode == BOT_MODE_PUSH_TOWER_BOT
+        ))
+    ) then
+        return true, "grouped_hunt_smoke"
+    end
+
+    -- 4. Grouped >= 4 heroes past 14:00 moving together outside base
+    if now >= 14 * 60 and groupedCount >= 3 then
+        return true, "grouped_team_smoke"
+    end
+
+    return false, "no_window"
+end
+
 return FS
+

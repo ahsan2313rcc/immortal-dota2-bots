@@ -305,7 +305,7 @@ return {
             midBehind = { "item_arcane_boots", "item_blink", "item_force_staff", "item_black_king_bar" },
             late = { "item_refresher", "item_octarine_core", "item_overwhelming_blink", "item_greater_crit" },
             situationalCounters = {
-                vsMagicBurst = { "item_pipe", "item_eternal_shroud" },
+                vsMagicBurst = { "item_pipe", "item_mage_slayer" },
                 vsPhysicalBurst = { "item_crimson_guard", "item_shivas_guard" },
                 vsEvasion = { "item_bloodthorn", "item_monkey_king_bar" },
                 vsPassives = { "item_silver_edge" },
