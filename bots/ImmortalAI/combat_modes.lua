@@ -178,8 +178,8 @@ function CMM.GetDynamicDesireMod(bot, posRole, modeKind)
     local hMod = 0.0
     local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
     if okHPE and HPE and HPE.EstimateActionDesires then
-        local hDes = HPE.EstimateActionDesires(bot, role)
-        if hDes then
+        local okDes, hDes = pcall(HPE.EstimateActionDesires, bot, role)
+        if okDes and hDes then
             local axis = (modeKind == "attack") and "teamfight" or ((modeKind == "support") and "defend" or modeKind)
             hMod = (hDes[axis] or 0.0) * 0.45
         end
@@ -200,8 +200,8 @@ end
 function CMM.GetHeroRetreatThreshold(bot, posRole)
     local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
     if okHPE and HPE and HPE.EstimateActionDesires and U.IsValidUnit(bot) then
-        local hDes = HPE.EstimateActionDesires(bot, inferRole(bot, posRole))
-        if hDes and hDes.retreatHpPct then
+        local okDes, hDes = pcall(HPE.EstimateActionDesires, bot, inferRole(bot, posRole))
+        if okDes and hDes and hDes.retreatHpPct then
             return hDes.retreatHpPct
         end
     end

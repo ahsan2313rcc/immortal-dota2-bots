@@ -431,7 +431,7 @@ local Localization = {
 
 if Customize and Customize.Enable and Localization[Customize.Localization] then
     LanguageCode = Customize.Localization
-else
+elseif Customize then
     Customize.Localization = LanguageCode
 end
 
@@ -440,7 +440,7 @@ function X.Supported(key)
 end
 
 function X.GetLocale()
-    return Customize.Localization or LanguageCode
+    return (Customize and Customize.Localization) or LanguageCode
 end
 
 function X.Get(key)

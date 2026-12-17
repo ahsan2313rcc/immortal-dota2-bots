@@ -432,9 +432,11 @@ function AI.RecommendCounterItems(bot, posRole)
     -- 13. Dedicated Per-Hero Role & Game-Condition Itemization (ALL 129 heroes!)
     local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
     if okHPE and HPE and HPE.EvaluateHeroItems then
-        local hRecs = HPE.EvaluateHeroItems(bot, posRole, enemyHeroes, enemyItems)
-        for i = 1, #hRecs do
-            consider(hRecs[i].item, hRecs[i].priority, hRecs[i].reason)
+        local okRecs, hRecs = pcall(HPE.EvaluateHeroItems, bot, posRole, enemyHeroes, enemyItems)
+        if okRecs and hRecs then
+            for i = 1, #hRecs do
+                consider(hRecs[i].item, hRecs[i].priority, hRecs[i].reason)
+            end
         end
     end
 
@@ -468,11 +470,11 @@ function AI.SyncRoleBuildIfOffRole(bot, posRole)
 
     local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
     if not (okHPE and HPE and HPE.GetHeroProfile and HPE.BuildRolePurchaseList) then return false end
-    local prof = HPE.GetHeroProfile(bot)
-    if not prof or prof.primaryRole == posRole then return false end
+    local okP, prof = pcall(HPE.GetHeroProfile, bot)
+    if not okP or not prof or prof.primaryRole == posRole then return false end
 
-    local newList = HPE.BuildRolePurchaseList(bot, posRole, "EVEN")
-    if newList and #newList >= 4 then
+    local okL, newList = pcall(HPE.BuildRolePurchaseList, bot, posRole, "EVEN")
+    if okL and newList and #newList >= 4 then
         local rev = {}
         for i = 1, #newList do
             rev[i] = newList[#newList - i + 1]

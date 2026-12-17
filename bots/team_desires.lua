@@ -1,0 +1,7 @@
+--------------------------------------------------------------------------------
+-- ImmortalAI: Clean Team Desires Pass-Through
+-- Intentionally leaves Update*LaneDesires / UpdateRoamDesire / UpdateRoshanDesire
+-- undefined so Valve's native C++ team commander runs cleanly without overriding
+-- ImmortalAI's per-mode engines (and overwrites any stale team_desires.lua if
+-- users extract over an older bots/ folder!).
+--------------------------------------------------------------------------------

@@ -200,8 +200,8 @@ function HMP.GetProfile(heroOrName)
     -- Prefer the hero's dedicated playstyle file (`ImmortalAI/heroes/<key>.lua`)!
     local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
     if okHPE and HPE and HPE.GetHeroProfile then
-        local hp = HPE.GetHeroProfile(name)
-        if hp then
+        local okHp, hp = pcall(HPE.GetHeroProfile, name)
+        if okHp and hp then
             return {
                 heroName     = hp.heroName or name,
                 farmStyle    = hp.farmStyle or "standard",
