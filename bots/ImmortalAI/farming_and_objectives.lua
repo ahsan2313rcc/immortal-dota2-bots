@@ -392,6 +392,58 @@ end
 --------------------------------------------------------------------------------
 -- 4. Gold/XP -> Roshan Objective Translator (Hooks into mode_roshan_generic.lua)
 --------------------------------------------------------------------------------
+-- True pro Solo-Rosh slayers (only these heroes with real sustain/items can start Roshan solo/duo!)
+local SOLO_ROSH_SLAYERS = {
+    npc_dota_hero_ursa             = { minLvl = 7,  needAny = { "item_lifesteal", "item_vladmir", "item_mask_of_madness", "item_satanic" } },
+    npc_dota_hero_huskar           = { minLvl = 8,  needAny = { "item_armlet", "item_satanic" } },
+    npc_dota_hero_troll_warlord    = { minLvl = 10, needAny = { "item_lifesteal", "item_vladmir", "item_satanic", "item_bfury" } },
+    npc_dota_hero_templar_assassin = { minLvl = 11, needAny = { "item_desolator", "item_dragon_lance" } },
+    npc_dota_hero_lycan            = { minLvl = 10, needAny = nil },
+    npc_dota_hero_meepo            = { minLvl = 10, needAny = nil },
+    npc_dota_hero_lone_druid       = { minLvl = 9,  needAny = nil },
+    npc_dota_hero_broodmother      = { minLvl = 11, needAny = nil },
+}
+
+local function unitOwnsAny(unit, itemList)
+    if not itemList then return true end
+    if not unit or not unit.FindItemSlot then return false end
+    for i = 1, #itemList do
+        local sl = unit:FindItemSlot(itemList[i])
+        if sl ~= nil and sl >= 0 and sl <= 5 then
+            return true
+        end
+    end
+    return false
+end
+
+function FO.CanSoloRoshan(bot)
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return false end
+    local name = bot:GetUnitName() or ""
+    local spec = SOLO_ROSH_SLAYERS[name]
+    if not spec then return false end
+    local lvl = (bot.GetLevel and bot:GetLevel()) or 1
+    if lvl < spec.minLvl then return false end
+    if U.GetHealthPct(bot) < 0.62 then return false end
+    return unitOwnsAny(bot, spec.needAny)
+end
+
+local function computeRoshTankScore(u)
+    if not U.IsValidUnit(u) or not U.IsRealHero(u) then return -9999 end
+    local hp = u:GetHealth() or 800
+    local hpPct = U.GetHealthPct(u)
+    if hpPct < 0.42 then return -5000 end
+    local armor = (u.GetArmor and u:GetArmor()) or 6
+    local atkRange = (u.GetAttackRange and u:GetAttackRange()) or 150
+    local ehp = hp * (1.0 + math.max(0, armor) * 0.06)
+    local sc = ehp + hpPct * 400
+    if atkRange <= 280 then sc = sc + 450 end -- Melee heroes tank Roshan ahead of ranged backliners
+    if unitOwnsAny(u, { "item_lifesteal", "item_vladmir", "item_satanic", "item_armlet", "item_vanguard", "item_crimson_guard" }) then
+        sc = sc + 650
+    end
+    if FO.CanSoloRoshan(u) then sc = sc + 800 end
+    return sc
+end
+
 function FO.EvaluateRoshanDesire(bot, baseDesire)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return baseDesire or 0 end
 
@@ -411,13 +463,18 @@ function FO.EvaluateRoshanDesire(bot, baseDesire)
     local hasSlayer = prof.roshSlayer or teamHasRoshSlayer(team)
     local minRoshTime = hasSlayer and 780 or 1080
     if now < minRoshTime then
-        return d
+        return math.min(d, 0.10)
     end
 
-    -- Low HP / outnumbered / active enemy contest at pit check
-    if U.GetHealthPct(bot) < 0.45 or st.aliveAllies < 3 then
-        return math.min(d, 0.25)
+    -- Anti-Death Gate: Never walk into Roshan at low HP (<36% unconditionally, or <46% if not solo slayer)
+    local myHpPct = U.GetHealthPct(bot)
+    if myHpPct < 0.36 then
+        return 0.0
     end
+    if (myHpPct < 0.46 and not FO.CanSoloRoshan(bot)) or (st.aliveAllies < 3 and not FO.CanSoloRoshan(bot)) then
+        return math.min(d, 0.15)
+    end
+
     local pitLoc = FO.GetRoshanPitLocation()
     local enemiesAtPit = 0
     for _, e in ipairs(U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)) do
@@ -429,30 +486,180 @@ function FO.EvaluateRoshanDesire(bot, baseDesire)
         return math.min(d, 0.15)
     end
 
-    -- CASE 1: Won a teamfight (2+ enemy deaths, 3+ allies alive) -> Immediately translate into Roshan!
+    -- Count healthy allies already rallying near the pit so the ENTIRE team commits TOGETHER!
+    local alliesRallying = 0
+    for _, a in ipairs(U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)) do
+        if U.IsValidUnit(a) and U.IsRealHero(a) and a:GetTeam() == team and U.GetHealthPct(a) >= 0.45 then
+            if U.Dist2D(a:GetLocation(), pitLoc) <= 2400 then
+                alliesRallying = alliesRallying + 1
+            end
+        end
+    end
+
+    -- CASE 1: Won a teamfight (2+ enemy deaths, 3+ allies alive) -> Immediately translate into Team Roshan!
     if (st.aliveAllies - st.aliveEnemies) >= 2 and st.aliveAllies >= 3 then
-        d = math.max(d, 0.84)
+        d = math.max(d, 0.86)
         if not st.canSiegeHighGround then
-            d = math.max(d, 0.88) -- Claim Aegis BEFORE sieging High Ground!
+            d = math.max(d, 0.90) -- Claim Aegis TOGETHER before sieging High Ground!
         end
     end
 
-    -- CASE 2: Dominating without Aegis (enemies alive -> secure Aegis before pushing T3!)
+    -- CASE 2: Dominating without Aegis (enemies alive -> secure Aegis as 4-5 man squad before pushing T3!)
     if st.posture == "DOMINATING" and not st.hasAegis and st.aliveAllies >= 4 and now >= 1200 then
-        local enemyTeam = (team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
-        -- If at least one T2 is already down, Roshan is the #1 Immortal macro play!
         if st.enemyTowers <= 6 then
-            d = math.max(d, 0.80)
+            d = math.max(d, 0.84)
         end
     end
 
-    -- CASE 3: Early Roshan Slayer + Active Item-Timing Spike (e.g. Ursa Blink/BKB, TA Deso, Huskar Armlet)
+    -- CASE 3: Early Roshan Slayer + Active Item-Timing Spike (Ursa/TA/Huskar) -> rally team to support!
     if hasSlayer and (timing.teamSpikeActive or timing.ownSpikeCount >= 2)
         and st.aliveAllies >= 3 and st.posture ~= "BEHIND" then
-        d = math.max(d, 0.78)
+        d = math.max(d, 0.82)
+    end
+
+    -- CASE 4: Synchronized Team Rally! If >=2 healthy teammates are ALREADY heading to Roshan,
+    -- join them immediately so nobody enters the pit 1-by-1!
+    if alliesRallying >= 2 and st.aliveAllies >= 3 and st.posture ~= "BEHIND" and myHpPct >= 0.50 then
+        d = math.max(d, 0.86)
     end
 
     return math.min(0.92, d)
+end
+
+--------------------------------------------------------------------------------
+-- 4b. Pro Team Roshan Execution & Anti-Death Aggro-Swap Coordinator
+-- Prevents bots from trickling into the pit 1-by-1 and dying to Roshan!
+--   * Non-solo heroes STAGE outside pit entrance until >=3 healthy allies arrive
+--     (or >=2 with a Solo-Rosh Slayer, or Roshan already mid-burn <72% HP).
+--   * Designates highest-EHP melee/lifesteal hero as Tank; squishy supports/ranged
+--     stay at pit-edge valid range (never melee-tanking Roshan!).
+--   * Steps cleanly toward pit entrance (river center, NEVER cave wall!) on low HP
+--     to transfer aggro to healthier tank, or ABORTS cleanly if no tank can take over!
+--
+-- Returns: { action = "stage_wait_team" | "pass_aggro" | "abort_low_hp" |
+--                     "reposition_ranged" | "attack_roshan",
+--            loc = Vector|nil, tank = unit|nil, readyAllies = number, reason = string }
+--------------------------------------------------------------------------------
+function FO.EvaluateTeamRoshanPlan(bot, roshan, pitLoc, posRole)
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then
+        return { action = "abort_low_hp", reason = "invalid_bot" }
+    end
+
+    local team = bot:GetTeam()
+    pitLoc = pitLoc or FO.GetRoshanPitLocation()
+    local bLoc = bot:GetLocation()
+    local hpPct = U.GetHealthPct(bot)
+    local atkRange = (bot.GetAttackRange and bot:GetAttackRange()) or 150
+    local isSquishy = (posRole and posRole >= 4) or (atkRange >= 420 and (bot:GetMaxHealth() or 1200) < 1850)
+    local canSolo = FO.CanSoloRoshan(bot)
+
+    -- Pit entrance direction (toward map center / river — NEVER back into the cave corner wall!)
+    local mapCenter = Vector(0, 0, 128)
+    local stageLoc = U.PointTowards(pitLoc, mapCenter, 660)
+
+    -- Gather healthy allies near pit (<=1450u) and inside pit (<=580u)
+    local allAllies = U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)
+    local readyNearPit = 0
+    local healthyInPit = 0
+    local hasSlayerNear = canSolo
+    local designatedTank = nil
+    local bestTankScore = -99999
+    local hasOtherHealthierTank = false
+    local seenSelf = false
+
+    local function considerAlly(a)
+        if not U.IsValidUnit(a) or not U.IsRealHero(a) or a:GetTeam() ~= team then return end
+        local aHp = U.GetHealthPct(a)
+        local dPit = U.Dist2D(a:GetLocation(), pitLoc)
+        if dPit <= 1450 and aHp >= 0.42 then
+            readyNearPit = readyNearPit + 1
+            if FO.CanSoloRoshan(a) then hasSlayerNear = true end
+        end
+        if dPit <= 620 and aHp >= 0.42 then
+            healthyInPit = healthyInPit + 1
+            local tSc = computeRoshTankScore(a)
+            if tSc > bestTankScore then
+                bestTankScore = tSc
+                designatedTank = a
+            end
+            if a ~= bot and aHp >= 0.50 then
+                hasOtherHealthierTank = true
+            end
+        end
+    end
+
+    for i = 1, #allAllies do
+        if allAllies[i] == bot then seenSelf = true end
+        considerAlly(allAllies[i])
+    end
+    if not seenSelf then considerAlly(bot) end
+
+    local roshValid = U.IsValidUnit(roshan)
+    local roshHpPct = roshValid and U.GetHealthPct(roshan) or 1.0
+    local rLoc = roshValid and roshan:GetLocation() or pitLoc
+    local roshTarget = (roshValid and roshan.GetAttackTarget) and roshan:GetAttackTarget() or nil
+
+    -- 1. EMERGENCY ANTI-DEATH ABORT: Never die to Roshan!
+    if hpPct < 0.28 or (roshTarget == bot and hpPct < 0.40 and not hasOtherHealthierTank) then
+        return {
+            action      = "abort_low_hp",
+            loc         = U.PointTowards(pitLoc, U.GetTeamFountain(team), 1200),
+            tank        = designatedTank,
+            readyAllies = readyNearPit,
+            reason      = "abort_roshan_prevent_death",
+        }
+    end
+
+    -- 2. PRO AGGRO-SWAP: Roshan is hitting us & we are low (or squishy support taking hits) while a healthier tank is here!
+    local needSwap = (roshTarget == bot)
+        and ((hpPct < 0.44) or (isSquishy and hpPct < 0.58 and designatedTank ~= nil and designatedTank ~= bot))
+    if needSwap and hasOtherHealthierTank then
+        return {
+            action      = "pass_aggro",
+            loc         = U.PointTowards(rLoc, mapCenter, 540), -- Step cleanly OUT toward river/entrance!
+            tank        = designatedTank,
+            readyAllies = readyNearPit,
+            reason      = "roshan_pass_aggro_to_tank",
+        }
+    end
+
+    -- 3. PRO TEAM ASSEMBLY STAGING: Do NOT enter pit alone 1-by-1 and die to Roshan!
+    --    Require >= 3 healthy allies near pit (OR Solo-Rosh Slayer, OR >= 2 with Slayer, OR mid-burn < 72% HP with >= 2)!
+    local squadReady = canSolo
+        or (readyNearPit >= 3)
+        or (readyNearPit >= 2 and hasSlayerNear)
+        or (roshHpPct < 0.72 and readyNearPit >= 2)
+
+    if not squadReady then
+        return {
+            action      = "stage_wait_team",
+            loc         = stageLoc,
+            tank        = designatedTank,
+            readyAllies = readyNearPit,
+            reason      = "wait_for_roshan_team_squad",
+        }
+    end
+
+    -- 4. SQUISHY BACKLINE DISCIPLINE: Supports / ranged backliners wait 1 step back if no tank is inside melee yet,
+    --    or attack from pit-edge valid range (<= 355u toward entrance) instead of walking onto Roshan's face!
+    local distToRosh = U.Dist2D(bLoc, rLoc)
+    if isSquishy and designatedTank ~= nil and designatedTank ~= bot and distToRosh < 210 and roshValid then
+        return {
+            action      = "reposition_ranged",
+            loc         = U.PointTowards(rLoc, mapCenter, 325),
+            tank        = designatedTank,
+            readyAllies = readyNearPit,
+            reason      = "ranged_support_avoid_melee_tank",
+        }
+    end
+
+    return {
+        action      = "attack_roshan",
+        loc         = rLoc,
+        tank        = designatedTank,
+        readyAllies = readyNearPit,
+        reason      = canSolo and "solo_slayer_roshan" or "team_squad_roshan",
+    }
 end
 
 --------------------------------------------------------------------------------

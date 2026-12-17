@@ -3396,6 +3396,198 @@ _G.GetItemCost = origCost
 RV.ResetCache()
 end)()
 
+--------------------------------------------------------------------------------
+-- 34. Pro Team Roshan Coordination (Zero 1-by-1 Deaths) & All-Hero Farm/Roshan Spells
+--------------------------------------------------------------------------------
+section("34. Pro Team Roshan Coordination & All-Hero Low-CD Farm / Roshan Spells")
+;(function()
+local FO = require(GetScriptDirectory() .. "/ImmortalAI/farming_and_objectives")
+local CO = require(GetScriptDirectory() .. "/ImmortalAI/combat_optimizer")
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local H  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+MS.ResetForTest(); H.ResetCacheForTest()
+
+Mock.world.gameTime = 1320; Mock.world.dotaTime = 1320 -- 22:00
+local pitLoc = FO.GetRoshanPitLocation()
+local roshan = Mock.NewUnit({
+    name = "npc_dota_roshan", team = TEAM_NEUTRAL, isHero = false,
+    hp = 6800, maxHp = 7000, loc = pitLoc, canBeSeen = true,
+})
+
+-- 1. Lone non-solo hero stages OUTSIDE the pit instead of entering 1v1 and dying to Roshan!
+local loneSven = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 14,
+    hp = 1600, maxHp = 1800, armor = 12, attackRange = 150,
+    loc = Vector(pitLoc.x - 450, pitLoc.y + 450, 128),
+})
+Mock.world.currentBot = loneSven
+Mock.world.heroes = { loneSven }
+Mock.world.neutrals = { roshan }
+Mock.world.creeps = {}
+H.ResetCacheForTest()
+local soloWait = FO.EvaluateTeamRoshanPlan(loneSven, roshan, pitLoc, 1)
+assertTrue(soloWait.action == "stage_wait_team",
+    "Pro Roshan Coordinator stages lone non-solo hero outside pit until team arrives")
+
+-- 2. True Solo-Rosh Slayer (Ursa lvl 9 with Morbid Mask) IS permitted to start Roshan!
+local ursaSlayer = Mock.NewUnit({
+    name = "npc_dota_hero_ursa", team = TEAM_RADIANT, pid = 1, level = 10,
+    hp = 1350, maxHp = 1400, armor = 10, attackRange = 150,
+    loc = Vector(pitLoc.x - 200, pitLoc.y + 200, 128),
+    items = { [0] = Mock.NewAbility({ name = "item_lifesteal", isItem = true }) },
+})
+Mock.world.currentBot = ursaSlayer
+Mock.world.heroes = { ursaSlayer }
+H.ResetCacheForTest()
+assertTrue(FO.CanSoloRoshan(ursaSlayer), "FO.CanSoloRoshan recognizes Ursa with Morbid Mask")
+local ursaPlan = FO.EvaluateTeamRoshanPlan(ursaSlayer, roshan, pitLoc, 1)
+assertTrue(ursaPlan.action == "attack_roshan", "Solo-Rosh Slayer Ursa engages Roshan cleanly")
+
+-- 3. Team Squad Entry Together (3 healthy allies at pit -> attack_roshan) & Squishy Support avoids melee tanking!
+local tankMars = Mock.NewUnit({
+    name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, level = 14,
+    hp = 1900, maxHp = 2000, armor = 14, attackRange = 150,
+    loc = Vector(pitLoc.x - 140, pitLoc.y + 140, 128),
+})
+local squishyCM = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, pid = 4, level = 11,
+    hp = 950, maxHp = 1000, armor = 4, attackRange = 600,
+    loc = Vector(pitLoc.x - 90, pitLoc.y + 90, 128), -- accidentally inside Roshan melee range!
+})
+Mock.world.heroes = { loneSven, tankMars, squishyCM }
+Mock.world.currentBot = loneSven
+H.ResetCacheForTest()
+local squadGo = FO.EvaluateTeamRoshanPlan(loneSven, roshan, pitLoc, 1)
+assertTrue(squadGo.action == "attack_roshan" and squadGo.readyAllies == 3,
+    "Pro Roshan Coordinator commits together once 3+ healthy allies assemble")
+
+Mock.world.currentBot = squishyCM
+local cmPos = FO.EvaluateTeamRoshanPlan(squishyCM, roshan, pitLoc, 5)
+assertTrue(cmPos.action == "reposition_ranged",
+    "Squishy Pos 5 support repositions to pit-edge ranged pocket instead of melee-tanking Roshan")
+
+-- 4. Bulletproof Aggro-Swap vs Anti-Death Abort (ZERO deaths to Roshan!)
+roshan.GetAttackTarget = function() return tankMars end
+tankMars._hp = 720 -- 36% HP (<44%!), while loneSven is healthy at pit!
+loneSven._loc = Vector(pitLoc.x - 180, pitLoc.y + 180, 128)
+Mock.world.currentBot = tankMars
+H.ResetCacheForTest()
+local swapPlan = FO.EvaluateTeamRoshanPlan(tankMars, roshan, pitLoc, 3)
+assertTrue(swapPlan.action == "pass_aggro",
+    "Low-HP Roshan tank steps cleanly toward pit entrance to pass aggro to healthy teammate")
+
+-- When NO healthier teammate is in pit and tank drops to 35% -> ABORT cleanly instead of dying!
+Mock.world.heroes = { tankMars }
+H.ResetCacheForTest()
+local abortPlan = FO.EvaluateTeamRoshanPlan(tankMars, roshan, pitLoc, 3)
+assertTrue(abortPlan.action == "abort_low_hp",
+    "Low-HP hero with no healthy tank aborts Roshan pit instead of dying to Roshan")
+
+-- 5. Pro Roshan Killing Spells (Armor Shred, Summons, Pit Heals, Steroids, Low-CD Nukes!)
+roshan.GetAttackTarget = function() return tankMars end
+tankMars._hp = 1100 -- 55% HP (<82% so Jugg Healing Ward triggers!)
+
+-- 5a. Slardar prioritizes Corrosive Haze armor shred on Roshan!
+local slarBot = Mock.NewUnit({
+    name = "npc_dota_hero_slardar", team = TEAM_RADIANT, pid = 2, level = 12,
+    hp = 1500, maxHp = 1600, mp = 400, maxMp = 500, mode = BOT_MODE_ROSHAN,
+    loc = Vector(pitLoc.x - 180, pitLoc.y + 180, 128),
+    abilities = {
+        Mock.NewAbility({ name = "slardar_slithereen_crush", level = 4, damage = 240, manaCost = 90, cooldown = 8, behavior = DOTA_ABILITY_BEHAVIOR_NO_TARGET }),
+        Mock.NewAbility({ name = "slardar_amplify_damage", level = 2, damage = 0, manaCost = 25, castRange = 700, cooldown = 5, behavior = DOTA_ABILITY_BEHAVIOR_UNIT_TARGET }),
+    },
+})
+Mock.world.currentBot = slarBot
+Mock.world.heroes = { slarBot, tankMars }
+Mock.world.neutrals = { roshan }
+local uSlar, actSlar = CO.OptimizeCombatAndFarmSpells(slarBot)
+assertTrue(uSlar and actSlar == "roshan_spell_slardar_amplify_damage",
+    "Slardar prioritizes Corrosive Haze armor-shred on Roshan before nukes")
+
+-- 5b. Lycan spawns Wolves to tank Roshan & Juggernaut drops Healing Ward for injured pit tank!
+local lycanBot = Mock.NewUnit({
+    name = "npc_dota_hero_lycan", team = TEAM_RADIANT, pid = 0, level = 12,
+    hp = 1400, maxHp = 1500, mp = 380, maxMp = 450, mode = BOT_MODE_ROSHAN,
+    loc = Vector(pitLoc.x - 180, pitLoc.y + 180, 128),
+    abilities = {
+        Mock.NewAbility({ name = "lycan_summon_wolves", level = 4, manaCost = 110, cooldown = 28, behavior = DOTA_ABILITY_BEHAVIOR_NO_TARGET }),
+    },
+})
+Mock.world.currentBot = lycanBot
+local uLyc, actLyc = CO.OptimizeCombatAndFarmSpells(lycanBot)
+assertTrue(uLyc and actLyc == "roshan_buff_lycan_summon_wolves",
+    "Lycan casts Summon Wolves inside Roshan pit to tank bashes & boost DPS")
+
+local juggBot = Mock.NewUnit({
+    name = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, pid = 0, level = 13,
+    hp = 1500, maxHp = 1600, mp = 380, maxMp = 450, mode = BOT_MODE_ROSHAN,
+    loc = Vector(pitLoc.x - 200, pitLoc.y + 200, 128),
+    abilities = {
+        Mock.NewAbility({ name = "juggernaut_healing_ward", level = 2, manaCost = 140, cooldown = 60, behavior = DOTA_ABILITY_BEHAVIOR_POINT }),
+    },
+})
+Mock.world.currentBot = juggBot
+Mock.world.heroes = { juggBot, tankMars }
+local uJugg, actJugg = CO.OptimizeCombatAndFarmSpells(juggBot)
+assertTrue(uJugg and actJugg == "roshan_buff_juggernaut_healing_ward",
+    "Juggernaut drops Healing Ward inside Roshan pit when tank is below 82% HP")
+
+-- 5c. Lina casts low-CD Dragon Slave on Roshan!
+local linaRosh = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, level = 14,
+    hp = 1200, maxHp = 1200, mp = 600, maxMp = 900, mode = BOT_MODE_ROSHAN,
+    loc = Vector(pitLoc.x - 280, pitLoc.y + 280, 128),
+    abilities = {
+        Mock.NewAbility({ name = "lina_dragon_slave", level = 4, damage = 310, manaCost = 115, castRange = 800, cooldown = 8, behavior = DOTA_ABILITY_BEHAVIOR_POINT }),
+    },
+})
+Mock.world.currentBot = linaRosh
+local uLinR, actLinR = CO.OptimizeCombatAndFarmSpells(linaRosh)
+assertTrue(uLinR and actLinR == "roshan_nuke_lina_dragon_slave",
+    "Lina casts low-CD Dragon Slave onto Roshan to melt pit HP faster")
+
+-- 6. All-Hero Low-CD Farming Spells (Steroids + Universal Auto-Discovery + Zero Ultimate/Escape Waste!)
+local anc1 = Mock.NewUnit({ name = "npc_dota_neutral_black_dragon", team = TEAM_NEUTRAL, isHero = false, hp = 1500, maxHp = 1500, loc = Vector(-2800, 350, 256), canBeSeen = true })
+anc1.IsAncientCreep = function() return true end
+local anc2 = Mock.NewUnit({ name = "npc_dota_neutral_black_drake", team = TEAM_NEUTRAL, isHero = false, hp = 900, maxHp = 900, loc = Vector(-2760, 380, 256), canBeSeen = true })
+anc2.IsAncientCreep = function() return true end
+
+-- 6a. Curated farm steroid (Ursa Overpower on Ancients!)
+local ursaFarm = Mock.NewUnit({
+    name = "npc_dota_hero_ursa", team = TEAM_RADIANT, pid = 0, level = 10,
+    hp = 1300, maxHp = 1400, mp = 320, maxMp = 500, mode = BOT_MODE_FARM,
+    loc = Vector(-2900, 350, 256),
+    abilities = {
+        Mock.NewAbility({ name = "ursa_overpower", level = 4, manaCost = 60, cooldown = 10, behavior = DOTA_ABILITY_BEHAVIOR_NO_TARGET }),
+    },
+})
+Mock.world.currentBot = ursaFarm
+Mock.world.heroes = { ursaFarm }
+Mock.world.neutrals = { anc1, anc2 }
+Mock.world.creeps = {}
+local uUF, actUF = CO.OptimizeCombatAndFarmSpells(ursaFarm)
+assertTrue(uUF and actUF == "farm_buff_ursa_overpower",
+    "Pro Farm Spells activates Ursa Overpower steroid while clearing Ancient camp")
+
+-- 6b. Universal Low-CD Auto-Discovery (generic hero low-CD spell NOT in hardcoded list!)
+--     AND verifies it NEVER wastes Ultimates or blacklisted escapes (antimage_blink)!
+local customHero = Mock.NewUnit({
+    name = "npc_dota_hero_kez", team = TEAM_RADIANT, pid = 1, level = 10,
+    hp = 1200, maxHp = 1300, mp = 450, maxMp = 600, mode = BOT_MODE_FARM,
+    loc = Vector(-2900, 350, 256),
+    abilities = {
+        Mock.NewAbility({ name = "antimage_blink", level = 4, damage = 0, manaCost = 45, cooldown = 6, behavior = DOTA_ABILITY_BEHAVIOR_POINT }),
+        Mock.NewAbility({ name = "big_teamfight_ult", level = 2, damage = 500, manaCost = 150, cooldown = 12, isUltimate = true, behavior = DOTA_ABILITY_BEHAVIOR_POINT }),
+        Mock.NewAbility({ name = "custom_hero_lowcd_slash", level = 4, damage = 190, manaCost = 75, castRange = 550, cooldown = 9, behavior = DOTA_ABILITY_BEHAVIOR_POINT }),
+    },
+})
+Mock.world.currentBot = customHero
+Mock.world.heroes = { customHero }
+local uUni, actUni = CO.OptimizeCombatAndFarmSpells(customHero)
+assertTrue(uUni and actUni == "farm_lowcd_custom_hero_lowcd_slash",
+    "Universal Low-CD Farm Discovery casts low-CD non-ultimate spell while skipping blinks & ultimates")
+end)()
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

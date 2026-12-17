@@ -231,8 +231,35 @@ function Think()
 
 	refreshRoshanHandle()
 
-	-- 2. Move decisively INTO the active Patch 7.42 Roshan pit
-	-- (Ranged heroes MUST step inside the pit or Roshan is immune to attacks from outside!)
+	local rLoc = (Roshan ~= nil) and Roshan:GetLocation() or roshLoc
+	local distToRosh = (Roshan ~= nil) and GetUnitToUnitDistance(bot, Roshan) or distToPit
+	local now = DotaTime()
+
+	-- 2. Pro Team Roshan Coordinator (runs BEFORE walking inside pit so lone heroes stage outside!)
+	if ImmortalObj and ImmortalObj.EvaluateTeamRoshanPlan then
+		local okRP, rPlan = pcall(ImmortalObj.EvaluateTeamRoshanPlan, bot, Roshan, roshLoc, J.GetPosition(bot))
+		if okRP and rPlan and rPlan.action then
+			if rPlan.action == "abort_low_hp" and rPlan.loc then
+				bot:Action_MoveToLocation(rPlan.loc)
+				return
+			elseif rPlan.action == "pass_aggro" and rPlan.loc then
+				fAggroSwapUntil = now + 2.2
+				bot:Action_MoveToLocation(rPlan.loc)
+				return
+			elseif rPlan.action == "stage_wait_team" and rPlan.loc then
+				-- Stage safely outside pit entrance until team squad (>=3 heroes or solo slayer) arrives!
+				if GetUnitToLocationDistance(bot, rPlan.loc) > 180 then
+					bot:Action_MoveToLocation(rPlan.loc)
+				end
+				return
+			elseif rPlan.action == "reposition_ranged" and rPlan.loc then
+				bot:Action_MoveToLocation(rPlan.loc)
+				return
+			end
+		end
+	end
+
+	-- 3. Move decisively INTO the active Patch 7.42 Roshan pit once squad is assembled!
 	if Roshan == nil then
 		if distToPit > 320 then
 			fEmptyPitSeenSince = 0
@@ -252,9 +279,18 @@ function Think()
 		return
 	end
 
-	-- 3. Roshan is visible & alive!
-	local rLoc = Roshan:GetLocation()
-	local distToRosh = GetUnitToUnitDistance(bot, Roshan)
+	-- Keep aggro-swap exit active cleanly toward pit entrance (never into back cave wall!)
+	if now < fAggroSwapUntil and J.GetHP(bot) < 0.46 then
+		local mapCenter = Vector(0, 0, 128)
+		local dx = mapCenter.x - rLoc.x
+		local dy = mapCenter.y - rLoc.y
+		local len = math.sqrt(dx * dx + dy * dy)
+		local ux, uy = 1, 0
+		if len >= 1 then ux, uy = dx / len, dy / len end
+		local stepLoc = Vector(rLoc.x + ux * 520, rLoc.y + uy * 520, rLoc.z)
+		bot:Action_MoveToLocation(stepLoc)
+		return
+	end
 
 	-- Ensure ranged heroes step INSIDE the pit (<= 380u from pit center) before attacking!
 	if distToPit > 380 then
@@ -262,41 +298,14 @@ function Think()
 		return
 	end
 
-	-- 4. Clean Tank-Aggro Swap: if Roshan is hitting a low-HP hero (<35%) while a healthier
-	-- ally (>50% HP) is inside the pit, step to the pit rim for 1.5s to shed aggro instead of dying!
-	local now = DotaTime()
-	local roshTarget = Roshan.GetAttackTarget and Roshan:GetAttackTarget() or nil
-	if roshTarget == bot and J.GetHP(bot) < 0.35 then
-		local alliesInPit = J.GetAlliesNearLoc(roshLoc, 500)
-		local hasHealthierTank = false
-		for _, a in pairs(alliesInPit or {}) do
-			if a ~= bot and J.IsValidHero(a) and J.GetHP(a) > 0.50 then
-				hasHealthierTank = true
-				break
-			end
+	-- 4. Continuous zero-jitter attack on Roshan!
+	if Roshan ~= nil then
+		if distToRosh > math.max(250, (bot:GetAttackRange() or 150) + 60) then
+			bot:Action_MoveToLocation(rLoc)
+		else
+			bot:Action_AttackUnit(Roshan, true)
 		end
-		if hasHealthierTank then
-			fAggroSwapUntil = now + 1.5
-		end
-	end
-
-	if now < fAggroSwapUntil and J.GetHP(bot) < 0.42 then
-		local bLoc = bot:GetLocation()
-		local dx = bLoc.x - rLoc.x
-		local dy = bLoc.y - rLoc.y
-		local len = math.sqrt(dx * dx + dy * dy)
-		local ux, uy = 1, 0
-		if len >= 1 then ux, uy = dx / len, dy / len end
-		-- Step 340u away from Roshan (staying near pit edge so we resume DPS right after aggro transfers)
-		local stepLoc = Vector(rLoc.x + ux * 340, rLoc.y + uy * 340, rLoc.z)
-		bot:Action_MoveToLocation(stepLoc)
-		return
-	end
-
-	-- 5. Continuous zero-jitter attack on Roshan!
-	if distToRosh > math.max(250, (bot:GetAttackRange() or 150) + 60) then
-		bot:Action_MoveToLocation(rLoc)
 	else
-		bot:Action_AttackUnit(Roshan, true)
+		bot:Action_MoveToLocation(roshLoc)
 	end
 end
