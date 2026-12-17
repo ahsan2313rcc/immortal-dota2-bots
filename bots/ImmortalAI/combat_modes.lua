@@ -174,15 +174,38 @@ function CMM.GetDynamicDesireMod(bot, posRole, modeKind)
         elseif modeKind == "gank" then tMod = -0.06 end
     end
 
-    local total = math.max(-0.25, math.min(0.18, rMod + pMod + nMod + tMod))
+    -- 5. DEDICATED PER-HERO ROLE & EV SCALING (from bots/ImmortalAI/heroes/<hero>.lua!)
+    local hMod = 0.0
+    local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
+    if okHPE and HPE and HPE.EstimateActionDesires then
+        local hDes = HPE.EstimateActionDesires(bot, role)
+        if hDes then
+            local axis = (modeKind == "attack") and "teamfight" or ((modeKind == "support") and "defend" or modeKind)
+            hMod = (hDes[axis] or 0.0) * 0.45
+        end
+    end
+
+    local total = math.max(-0.25, math.min(0.22, rMod + pMod + nMod + tMod + hMod))
     return total, {
         role    = rMod,
         posture = pMod,
         nw      = nMod,
         time    = tMod,
+        hero    = hMod,
         phase   = phase,
         nwRatio = nwRatio,
     }
+end
+
+function CMM.GetHeroRetreatThreshold(bot, posRole)
+    local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
+    if okHPE and HPE and HPE.EstimateActionDesires and U.IsValidUnit(bot) then
+        local hDes = HPE.EstimateActionDesires(bot, inferRole(bot, posRole))
+        if hDes and hDes.retreatHpPct then
+            return hDes.retreatHpPct
+        end
+    end
+    return CMM.RETREAT_HP_THRESHOLD
 end
 
 local function isUnderEnemyTower(bot, loc)

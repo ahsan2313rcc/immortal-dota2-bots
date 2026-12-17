@@ -420,12 +420,21 @@ function AI.RecommendCounterItems(bot, posRole)
         consider("item_gem", 86 + invisCount * 5, "counter_invis_gem")
     end
 
-    -- 12. Signature Hero Mastery Game-Condition Itemization (Jugg, Ember, Puck, Mars, Axe, Oracle)
+    -- 12. Signature Hero Mastery Game-Condition Itemization (21 mastered heroes)
     local okHM, HM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_mastery")
     if okHM and HM and HM.EvaluateMasteryItems then
         local mRecs = HM.EvaluateMasteryItems(bot, posRole, enemyHeroes, enemyItems)
         for i = 1, #mRecs do
             consider(mRecs[i].item, mRecs[i].priority, mRecs[i].reason)
+        end
+    end
+
+    -- 13. Dedicated Per-Hero Role & Game-Condition Itemization (ALL 129 heroes!)
+    local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
+    if okHPE and HPE and HPE.EvaluateHeroItems then
+        local hRecs = HPE.EvaluateHeroItems(bot, posRole, enemyHeroes, enemyItems)
+        for i = 1, #hRecs do
+            consider(hRecs[i].item, hRecs[i].priority, hRecs[i].reason)
         end
     end
 
@@ -438,11 +447,41 @@ end
 -- Remember: OHA pops items from the END (#list) of purchaseListInReverseOrder!
 --------------------------------------------------------------------------------
 local REPLACEABLE_LUXURY_ITEMS = setOf({
-    "item_daedalus", "item_butterfly", "item_heart", "item_assault",
+    "item_daedalus", "item_greater_crit", "item_butterfly", "item_heart", "item_assault",
     "item_desolator", "item_mjollnir", "item_bloodthorn", "item_satanic",
     "item_skadi", "item_monkey_king_bar", "item_radiance", "item_rapier",
     "item_sange_and_yasha", "item_moon_shard",
 })
+
+-- If a hero was assigned an off-role (e.g. Pos 4 Lina, Pos 1 Abaddon, Pos 2 Earthshaker),
+-- smoothly swap its initial purchase queue once to its dedicated role build!
+function AI.SyncRoleBuildIfOffRole(bot, posRole)
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) or not posRole then return false end
+    local bKey = getBotKey(bot)
+    local st = botState[bKey]
+    if not st then
+        st = { lastEval = -999, injected = {}, count = 0, syncedRole = false }
+        botState[bKey] = st
+    end
+    if st.syncedRole then return false end
+    st.syncedRole = true
+
+    local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
+    if not (okHPE and HPE and HPE.GetHeroProfile and HPE.BuildRolePurchaseList) then return false end
+    local prof = HPE.GetHeroProfile(bot)
+    if not prof or prof.primaryRole == posRole then return false end
+
+    local newList = HPE.BuildRolePurchaseList(bot, posRole, "EVEN")
+    if newList and #newList >= 4 then
+        local rev = {}
+        for i = 1, #newList do
+            rev[i] = newList[#newList - i + 1]
+        end
+        bot.purchaseListInReverseOrder = rev
+        return true
+    end
+    return false
+end
 
 function AI.AdaptPurchaseList(bot, posRole, force)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return nil end
@@ -451,6 +490,11 @@ function AI.AdaptPurchaseList(bot, posRole, force)
     end
 
     local now = getNow()
+    -- Sync off-role build once after hero role assignments settle (0:15+)
+    if now >= 15 and now <= 180 and posRole then
+        AI.SyncRoleBuildIfOffRole(bot, posRole)
+    end
+
     -- Wait until post-starting-items (~7:30+) unless forced (e.g. unit tests)
     if not force and now < 7.5 * 60 then
         return nil
@@ -468,9 +512,8 @@ function AI.AdaptPurchaseList(bot, posRole, force)
     end
     st.lastEval = now
 
-    -- Mastered heroes may tailor up to 3 game-condition items (core + counters); others cap at 2
-    local okHM, HM = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_mastery")
-    local maxAdapt = (okHM and HM and HM.IsMasteredHero and HM.IsMasteredHero(bot:GetUnitName() or "")) and 3 or 2
+    -- Allow up to 4 adaptive game-condition & counter injections across early->mid->late!
+    local maxAdapt = 4
     if st.count >= maxAdapt then
         return nil
     end

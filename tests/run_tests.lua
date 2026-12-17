@@ -2731,6 +2731,132 @@ assertTrue(domPush > behPush and behDef > domDef,
     "Game position scales desires: DOMINATING boosts Push; BEHIND boosts Defend")
 end)()
 
+--------------------------------------------------------------------------------
+-- 31. Custom ImmortalAI All-Chat + 129 Dedicated Per-Hero Role Playstyles & EV Engine
+--------------------------------------------------------------------------------
+print("\n=== 31. ImmortalAI All-Chat & 129 Dedicated Per-Hero Role Playstyles ===")
+;(function()
+local Loc = require(GetScriptDirectory() .. "/FunLib/localization")
+local HPE = require(GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
+local AI  = require(GetScriptDirectory() .. "/ImmortalAI/adaptive_items")
+local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+HPE.ResetForTest()
+
+-- 1. Zero Open Hyper AI / OHA strings in all-chat welcome & announcements!
+local enWel = Loc.Get("welcome_msgs")
+local joinedWel = table.concat(enWel or {}, " ")
+assertTrue(string.find(joinedWel, "ImmortalAI", 1, true) ~= nil
+    and string.find(string.lower(joinedWel), "open hyper ai", 1, true) == nil
+    and string.find(joinedWel, "OHA", 1, true) == nil,
+    "Bot all-chat welcome banner displays ImmortalAI branding with zero Open Hyper AI / OHA text")
+
+local winMsg  = Loc.Get("say_will_win") or ""
+local loseMsg = Loc.Get("say_will_lose") or ""
+assertTrue(string.find(winMsg, "ImmortalAI", 1, true) ~= nil and string.find(loseMsg, "ImmortalAI", 1, true) ~= nil,
+    "Win/loss probability all-chat messages use custom ImmortalAI voice")
+
+-- 2. Verify EVERY SINGLE ONE of the 129 dedicated hero files loads cleanly & has all 5 roles!
+local p = io.popen("ls bots/BotLib/hero_*.lua")
+local allKeys = {}
+if p then
+    for line in p:lines() do
+        local k = line:match("hero_([%w_]+)%.lua$")
+        if k then allKeys[#allKeys + 1] = k end
+    end
+    p:close()
+end
+
+local loadedCount, completeRolesCount = 0, 0
+for i = 1, #allKeys do
+    local k = allKeys[i]
+    local hName = (k == "lone_druid_bear") and "npc_dota_lone_druid_bear" or ("npc_dota_hero_" .. k)
+    local prof = HPE.GetHeroProfile(hName)
+    if prof and prof.key == k and prof.powerCurve and prof.roles then
+        loadedCount = loadedCount + 1
+        local all5 = true
+        for r = 1, 5 do
+            local rs = prof.roles[r]
+            if not (rs and rs.starting and rs.early and rs.midAhead and rs.midEven and rs.midBehind and rs.late
+                and rs.situationalCounters and rs.weights and rs.phaseMultipliers and rs.conditionMultipliers and rs.tactics) then
+                all5 = false
+                break
+            end
+        end
+        if all5 then completeRolesCount = completeRolesCount + 1 end
+    end
+end
+assertTrue(#allKeys >= 129 and loadedCount == #allKeys and completeRolesCount == #allKeys,
+    string.format("All %d/%d individual hero playstyle files load cleanly with complete Pos 1-5 specs", completeRolesCount, #allKeys))
+
+-- 3. True Role Differentiation across Pos 1..5 inside a single hero file!
+local abaP1 = HPE.GetRoleSpec("npc_dota_hero_abaddon", 1)
+local abaP5 = HPE.GetRoleSpec("npc_dota_hero_abaddon", 5)
+assertTrue(abaP1.midEven[1] == "item_radiance" and abaP5.midEven[1] == "item_holy_locket",
+    "Abaddon differentiates Pos 1 Carry (Radiance/Manta/Harpoon) vs Pos 5 Hard Support (Holy Locket/Glimmer)")
+
+local esP2 = HPE.GetRoleSpec("npc_dota_hero_earthshaker", 2)
+local esP4 = HPE.GetRoleSpec("npc_dota_hero_earthshaker", 4)
+assertTrue(esP2.midAhead[3] == "item_greater_crit" and esP4.midEven[2] == "item_force_staff",
+    "Earthshaker differentiates Pos 2 Core (Blink/Aghs/Daedalus) vs Pos 4 Roamer (Blink/Force/Aghs)")
+
+local linaP2 = HPE.GetRoleSpec("npc_dota_hero_lina", 2)
+local linaP4 = HPE.GetRoleSpec("npc_dota_hero_lina", 4)
+assertTrue(linaP2.midEven[2] == "item_gungir" and linaP4.midEven[1] == "item_cyclone",
+    "Lina differentiates Pos 2 Core (Gleipnir/BKB/Crit) vs Pos 4 Support (Eul's/Force/Glimmer)")
+
+-- 4. Rigorous Game-Condition, Net-Worth, Near-Spike & Ult-CD EV Estimation!
+Mock.world.dotaTime = 600 -- 10:00 Early Game
+MS.GetState(TEAM_RADIANT).posture = "BEHIND"
+local amBot = Mock.NewUnit({ name = "npc_dota_hero_antimage", team = TEAM_RADIANT, pid = 0, level = 8, hp = 1000, maxHp = 1000 })
+amBot.GetNetWorth = function() return 4000 end -- underfarmed early AM!
+amBot.GetGold = function() return 3700 end -- within 650g of Battle Fury!
+Mock.world.heroes = { amBot }
+HPE.ResetForTest()
+local amEarlyDes, amEarlySt = HPE.EstimateActionDesires(amBot, 1)
+assertTrue(amEarlySt.nwBucket == "underfarmed" and amEarlyDes.farm > 0.12 and amEarlyDes.gank < -0.08,
+    "Underfarmed early Anti-Mage near Battle Fury strongly prioritizes safe Farming over Ganking")
+
+-- Snowballing late-game Anti-Mage flips cleanly to Teamfight/Push!
+Mock.world.dotaTime = 2100 -- 35:00 Late Game
+MS.GetState(TEAM_RADIANT).posture = "DOMINATING"
+amBot.GetNetWorth = function() return 28000 end
+amBot.GetGold = function() return 500 end
+HPE.ResetForTest()
+local amLateDes, amLateSt = HPE.EstimateActionDesires(amBot, 1)
+assertTrue(amLateSt.condition == "DOMINATING" and amLateDes.push > 0.10 and amLateDes.teamfight > 0.10 and amLateDes.farm < 0,
+    "Snowballing 35-min Anti-Mage pivots from passive Farming to Pushing & Teamfighting")
+
+-- 5. Dynamic 12-Axis Counter Adaptation & Off-Role Purchase Queue Sync!
+local sfBot = Mock.NewUnit({ name = "npc_dota_hero_nevermore", team = TEAM_RADIANT, pid = 1, level = 15, hp = 1500, maxHp = 1500 })
+sfBot.GetNetWorth = function() return 14000 end
+local ePA   = Mock.NewUnit({ name = "npc_dota_hero_phantom_assassin", team = TEAM_DIRE, pid = 5, level = 15 })
+local eBB   = Mock.NewUnit({ name = "npc_dota_hero_bristleback",      team = TEAM_DIRE, pid = 6, level = 15 })
+local eDoom = Mock.NewUnit({ name = "npc_dota_hero_doom_bringer",     team = TEAM_DIRE, pid = 7, level = 15 })
+local recs = HPE.EvaluateHeroItems(sfBot, 2, { ePA, eBB, eDoom }, { item_butterfly = true })
+local hasMkb, hasSilver, hasLinken = false, false, false
+for i = 1, #recs do
+    if recs[i].item == "item_monkey_king_bar" then hasMkb = true end
+    if recs[i].item == "item_silver_edge" then hasSilver = true end
+    if recs[i].item == "item_sphere" then hasLinken = true end
+end
+assertTrue(hasMkb and hasSilver and hasLinken,
+    "12-axis counter estimator recommends MKB (PA+Butterfly), Silver Edge (Bristleback), and Linken's (Doom)")
+
+-- Off-role initial purchase queue sync (Pos 4 Lina switches cleanly to support build!)
+AI.ResetForTest()
+local linaSup = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 3, level = 2 })
+linaSup.purchaseListInReverseOrder = { "item_greater_crit", "item_gungir", "item_travel_boots" }
+local synced = AI.SyncRoleBuildIfOffRole(linaSup, 4)
+local hasSupportItem = false
+for i = 1, #linaSup.purchaseListInReverseOrder do
+    if linaSup.purchaseListInReverseOrder[i] == "item_glimmer_cape" or linaSup.purchaseListInReverseOrder[i] == "item_force_staff" then
+        hasSupportItem = true
+    end
+end
+assertTrue(synced and hasSupportItem,
+    "Off-role SyncRoleBuildIfOffRole swaps Pos 4 Lina's purchase queue to her dedicated Pos 4 support build")
+end)()
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

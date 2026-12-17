@@ -197,6 +197,26 @@ function HMP.GetProfile(heroOrName)
         name = (heroOrName and heroOrName.GetUnitName and heroOrName:GetUnitName()) or ""
     end
 
+    -- Prefer the hero's dedicated playstyle file (`ImmortalAI/heroes/<key>.lua`)!
+    local okHPE, HPE = pcall(require, GetScriptDirectory() .. "/ImmortalAI/hero_playstyle_engine")
+    if okHPE and HPE and HPE.GetHeroProfile then
+        local hp = HPE.GetHeroProfile(name)
+        if hp then
+            return {
+                heroName     = hp.heroName or name,
+                farmStyle    = hp.farmStyle or "standard",
+                gankStyle    = hp.gankStyle or "core_farmer",
+                defendStyle  = hp.defendStyle or "frontline_defender",
+                roshSlayer   = hp.roshSlayer == true,
+                towerMelter  = hp.towerMelter == true,
+                waveClear    = hp.waveClear == true,
+                ultDependent = hp.ultDependent == true,
+                archetype    = hp.archetype,
+                powerCurve   = hp.powerCurve,
+            }
+        end
+    end
+
     local farmStyle = "standard"
     if ANCIENT_FLASH_HEROES[name] then
         farmStyle = "ancient_flash"
