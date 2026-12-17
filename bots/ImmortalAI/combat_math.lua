@@ -62,8 +62,20 @@ local function findAnyItem(unit, itemName)
     return nil
 end
 
-local function isItemReady(item)
+local function isEnemyLiveUserdata(unit, obj)
+    if type(obj) ~= "userdata" then return false end
+    local myTeam = GetTeam and GetTeam() or nil
+    if myTeam and unit and unit.GetTeam and unit:GetTeam() ~= myTeam then
+        return true
+    end
+    return false
+end
+
+local function isItemReady(item, ownerUnit)
     if not item then return false end
+    -- Valve forbids IsFullyCastable / GetCooldownTimeRemaining on enemy userdata items;
+    -- assume observed enemy combat item is ready unless tracked on CD elsewhere.
+    if isEnemyLiveUserdata(ownerUnit, item) then return true end
     if item.IsFullyCastable then
         local ok, r = pcall(item.IsFullyCastable, item)
         if ok then return r end
@@ -113,8 +125,15 @@ function CM.EstimateUnitBurst(unit, target, windowSec)
             if ab and (not ab.IsNull or not ab:IsNull()) then
                 local okPassive, isPassive = pcall(ab.IsPassive, ab)
                 local okHidden, isHidden = pcall(ab.IsHidden, ab)
-                local okCast, isCastable = pcall(ab.IsFullyCastable, ab)
-                if (not okPassive or not isPassive) and (not okHidden or not isHidden) and okCast and isCastable then
+                local isCastable = true
+                if isEnemyLiveUserdata(unit, ab) then
+                    local okLvl, lvl = pcall(ab.GetLevel, ab)
+                    isCastable = (okLvl and (lvl or 0) > 0) and true or false
+                else
+                    local okCast, rCast = pcall(ab.IsFullyCastable, ab)
+                    isCastable = (okCast and rCast) and true or false
+                end
+                if (not okPassive or not isPassive) and (not okHidden or not isHidden) and isCastable then
                     local okCost, mCost = pcall(ab.GetManaCost, ab)
                     mCost = (okCost and mCost) or 0
                     if mCost <= manaBudget then
@@ -148,17 +167,17 @@ function CM.EstimateUnitBurst(unit, target, windowSec)
         for lvl = 5, 1, -1 do
             local dName = (lvl == 1) and "item_dagon" or ("item_dagon_" .. lvl)
             local dagon = findAnyItem(unit, dName)
-            if dagon and isItemReady(dagon) then
+            if dagon and isItemReady(dagon, unit) then
                 itemTotal = itemTotal + safeActualDamage(target, 300 + lvl * 100, DAMAGE_TYPE_MAGICAL)
                 break
             end
         end
         local shivas = findAnyItem(unit, "item_shivas_guard")
-        if shivas and isItemReady(shivas) and dist <= 750 then
+        if shivas and isItemReady(shivas, unit) and dist <= 750 then
             itemTotal = itemTotal + safeActualDamage(target, 200, DAMAGE_TYPE_MAGICAL)
         end
-        if (findAnyItem(unit, "item_orchid") and isItemReady(findAnyItem(unit, "item_orchid")))
-            or (findAnyItem(unit, "item_bloodthorn") and isItemReady(findAnyItem(unit, "item_bloodthorn"))) then
+        if (findAnyItem(unit, "item_orchid") and isItemReady(findAnyItem(unit, "item_orchid"), unit))
+            or (findAnyItem(unit, "item_bloodthorn") and isItemReady(findAnyItem(unit, "item_bloodthorn"), unit)) then
             ampMult = 1.28
         end
     end
@@ -179,7 +198,7 @@ function CM.EstimateEnemySurvivalHP(target, enemyAllies, windowSec)
     windowSec = windowSec or 2.8
 
     local rawHp = target:GetHealth() or 1000
-    local maxHp = target:GetMaxHealth() or rawHp
+    local maxHp = (target.CanBeSeen and not target:CanBeSeen()) and rawHp or (target:GetMaxHealth() or rawHp)
     local regen = ((target.GetHealthRegen and target:GetHealthRegen()) or 3) * windowSec
 
     local itemHeal = 0
@@ -190,7 +209,7 @@ function CM.EstimateEnemySurvivalHP(target, enemyAllies, windowSec)
     local wand = findAnyItem(target, "item_holy_locket")
         or findAnyItem(target, "item_magic_wand")
         or findAnyItem(target, "item_magic_stick")
-    if wand and isItemReady(wand) and wand.GetCurrentCharges then
+    if wand and isItemReady(wand, target) and wand.GetCurrentCharges then
         local ok, ch = pcall(wand.GetCurrentCharges, wand)
         ch = (ok and ch) or 0
         if ch > 0 then
@@ -201,38 +220,38 @@ function CM.EstimateEnemySurvivalHP(target, enemyAllies, windowSec)
 
     -- Faerie Fire (+85 instant HP)
     local ff = findAnyItem(target, "item_faerie_fire")
-    if ff and isItemReady(ff) then
+    if ff and isItemReady(ff, target) then
         itemHeal = itemHeal + 85
     end
 
     -- Mekansm / Guardian Greaves
     local greaves = findAnyItem(target, "item_guardian_greaves")
     local mek = findAnyItem(target, "item_mekansm")
-    if greaves and isItemReady(greaves) then
+    if greaves and isItemReady(greaves, target) then
         itemHeal = itemHeal + 350
-    elseif mek and isItemReady(mek) then
+    elseif mek and isItemReady(mek, target) then
         itemHeal = itemHeal + 275
     end
 
     -- Cheese (+2500 HP!)
     local cheese = findAnyItem(target, "item_cheese")
-    if cheese and isItemReady(cheese) then
+    if cheese and isItemReady(cheese, target) then
         itemHeal = itemHeal + 2500
     end
 
     -- Satanic active lifesteal burst
     local satanic = findAnyItem(target, "item_satanic")
-    if satanic and isItemReady(satanic) and not U.IsHardDisabled(target) then
+    if satanic and isItemReady(satanic, target) and not U.IsHardDisabled(target) then
         itemHeal = itemHeal + math.min(850, maxHp * 0.42)
     end
 
     -- BKB / Aeon Disk readiness
     local bkb = findAnyItem(target, "item_black_king_bar")
-    if bkb and isItemReady(bkb) and not U.IsHardDisabled(target) then
+    if bkb and isItemReady(bkb, target) and not U.IsHardDisabled(target) then
         hasBKB = true
     end
     local aeon = findAnyItem(target, "item_aeon_disk")
-    if aeon and isItemReady(aeon) then
+    if aeon and isItemReady(aeon, target) then
         hasAeonDisk = true
         itemHeal = itemHeal + 450 -- Aeon Disk absorbs burst and forces a 2.5s stall
     end
@@ -265,9 +284,9 @@ function CM.EstimateEnemySurvivalHP(target, enemyAllies, windowSec)
                 if dist <= 1100 then
                     local aGreaves = findAnyItem(ea, "item_guardian_greaves")
                     local aMek = findAnyItem(ea, "item_mekansm")
-                    if aGreaves and isItemReady(aGreaves) then
+                    if aGreaves and isItemReady(aGreaves, ea) then
                         supportHeal = supportHeal + 320
-                    elseif aMek and isItemReady(aMek) then
+                    elseif aMek and isItemReady(aMek, ea) then
                         supportHeal = supportHeal + 250
                     end
                 end

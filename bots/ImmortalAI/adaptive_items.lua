@@ -455,8 +455,17 @@ local REPLACEABLE_LUXURY_ITEMS = setOf({
     "item_sange_and_yasha", "item_moon_shard",
 })
 
+local STARTING_SKIP_ITEMS = setOf({
+    "item_tango", "item_flask", "item_clarity", "item_faerie_fire",
+    "item_enchanted_mango", "item_blood_grenade", "item_branches",
+    "item_quelling_blade", "item_magic_stick", "item_circlet",
+    "item_slippers", "item_gauntlets", "item_mantle", "item_wind_lace",
+    "item_ring_of_protection", "item_ring_of_basilius",
+})
+
 -- If a hero was assigned an off-role (e.g. Pos 4 Lina, Pos 1 Abaddon, Pos 2 Earthshaker),
--- smoothly swap its initial purchase queue once to its dedicated role build!
+-- smoothly swap its remaining mid/late purchase queue once to its dedicated role build
+-- WITHOUT clobbering any active in-progress item or re-buying starting items!
 function AI.SyncRoleBuildIfOffRole(bot, posRole)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) or not posRole then return false end
     local bKey = getBotKey(bot)
@@ -475,12 +484,26 @@ function AI.SyncRoleBuildIfOffRole(bot, posRole)
 
     local okL, newList = pcall(HPE.BuildRolePurchaseList, bot, posRole, "EVEN")
     if okL and newList and #newList >= 4 then
-        local rev = {}
+        local filtered = {}
         for i = 1, #newList do
-            rev[i] = newList[#newList - i + 1]
+            local it = newList[i]
+            local alreadyOwned = bot.FindItemSlot and (bot:FindItemSlot(it) >= 0) or false
+            if not STARTING_SKIP_ITEMS[it] and not alreadyOwned then
+                filtered[#filtered + 1] = it
+            end
         end
-        bot.purchaseListInReverseOrder = rev
-        return true
+        if #filtered >= 3 then
+            local rev = {}
+            for i = 1, #filtered do
+                rev[i] = filtered[#filtered - i + 1]
+            end
+            -- Preserve any currently-buying item on top so item_purchase_generic finishes cleanly!
+            if bot.currBuyingItemInPurchaseList then
+                rev[#rev + 1] = bot.currBuyingItemInPurchaseList
+            end
+            bot.purchaseListInReverseOrder = rev
+            return true
+        end
     end
     return false
 end
@@ -529,7 +552,6 @@ function AI.AdaptPurchaseList(bot, posRole, force)
         if not st.injected[pick.item] then
             local rev = bot.purchaseListInReverseOrder
             -- Slot replacement: if >=4 items remain, drop the latest luxury item (closest to index 1)
-            -- so we keep a tight 6-slot build instead of overflowing into backpack/stash!
             local replacedItem = nil
             if #rev >= 4 then
                 for ri = 1, #rev - 1 do
@@ -542,10 +564,11 @@ function AI.AdaptPurchaseList(bot, posRole, force)
                 end
             end
 
-            -- Insert near the top of the queue (after boots / 1st item early, or next-up past 15:00)
-            local insertIdx = #rev + 1
+            -- Insert cleanly BEHIND any active in-progress item (never overwrite rev[#rev] mid-purchase!)
+            local hasActiveTop = (bot.currBuyingItemInPurchaseList ~= nil and rev[#rev] == bot.currBuyingItemInPurchaseList)
+            local insertIdx = hasActiveTop and #rev or (#rev + 1)
             if now < 15 * 60 and #rev >= 2 then
-                insertIdx = #rev -- right behind the next early item
+                insertIdx = math.min(insertIdx, #rev)
             end
             table.insert(rev, insertIdx, pick.item)
 

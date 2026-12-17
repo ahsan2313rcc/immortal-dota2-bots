@@ -2857,6 +2857,292 @@ assertTrue(synced and hasSupportItem,
     "Off-role SyncRoleBuildIfOffRole swaps Pos 4 Lina's purchase queue to her dedicated Pos 4 support build")
 end)()
 
+--------------------------------------------------------------------------------
+-- 32. Patch-Proof Live Recipe Verifier, Lane Sustain TP Guards & Zero Enemy API Errors
+--------------------------------------------------------------------------------
+section("32. Live Patch-Proof Recipe Verifier, Lane TP Guard & Enemy C++ API Safety")
+;(function()
+local RV = require(GetScriptDirectory() .. "/ImmortalAI/recipe_verifier")
+local SV = require(GetScriptDirectory() .. "/ImmortalAI/survival")
+local AI = require(GetScriptDirectory() .. "/ImmortalAI/adaptive_items")
+local H  = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+
+-- Save & restore global GetItemComponents / GetItemCost mocks cleanly
+local origGetItemComponents = _G.GetItemComponents
+local origGetItemCost       = _G.GetItemCost
+
+local mockRecipes = {
+    item_soul_ring = {
+        { "item_ring_of_protection", "item_gauntlets", "item_gauntlets", "item_recipe_soul_ring" },
+    },
+    item_sange_and_yasha = {
+        { "item_sange", "item_yasha" },
+    },
+    item_sange = {
+        { "item_ogre_axe", "item_belt_of_strength", "item_recipe_sange" },
+    },
+    item_yasha = {
+        { "item_blade_of_alacrity", "item_band_of_elvenskin", "item_recipe_yasha" },
+    },
+    item_power_treads = {
+        { "item_boots", "item_gloves", "item_belt_of_strength" },
+        { "item_boots", "item_gloves", "item_boots_of_elves" },
+        { "item_boots", "item_gloves", "item_robe" },
+    },
+}
+local mockCosts = {
+    item_ring_of_protection = 175, item_gauntlets = 140, item_recipe_soul_ring = 350,
+    item_ring_of_regen = 175, item_circlet = 155,
+    item_ogre_axe = 1000, item_belt_of_strength = 450, item_recipe_sange = 600,
+    item_blade_of_alacrity = 1000, item_band_of_elvenskin = 450, item_recipe_yasha = 600,
+    item_boots = 500, item_gloves = 450, item_boots_of_elves = 450, item_robe = 450,
+    item_soul_ring = 805, item_sange_and_yasha = 4100, item_power_treads = 1400,
+}
+
+_G.GetItemComponents = function(name)
+    return mockRecipes[name] or {}
+end
+_G.GetItemCost = function(name)
+    return mockCosts[name] or 0
+end
+RV.ResetCache()
+
+-- 1. Soul Ring 2x Gauntlets: hero owns 1 Gauntlets -> MUST still demand the 2nd Gauntlets + exact target count = 2!
+local gaunt1 = Mock.NewAbility({ name = "item_gauntlets", isItem = true })
+local dkBot = Mock.NewUnit({
+    name = "npc_dota_hero_dragon_knight", team = TEAM_RADIANT, pid = 0, level = 5,
+    items = { [0] = gaunt1 },
+})
+local srMissing, srReq = RV.ComputeMissingBasicComponents("item_soul_ring", dkBot)
+local srMissingMap = {}
+for i = 1, #srMissing do srMissingMap[srMissing[i]] = (srMissingMap[srMissing[i]] or 0) + 1 end
+assertTrue(srMissingMap["item_gauntlets"] == 1
+    and srMissingMap["item_ring_of_protection"] == 1
+    and srMissingMap["item_recipe_soul_ring"] == 1
+    and srReq["item_gauntlets"] == 2,
+    "RecipeVerifier accurately demands 2nd Gauntlets for Soul Ring when 1st is owned (reqCount=2)")
+
+-- 2. Legacy alias `item_broken_soul_ring` resolves to real `item_soul_ring` and detects completion!
+assertTrue(RV.ResolveRealItemName("item_broken_soul_ring") == "item_soul_ring",
+    "RecipeVerifier maps item_broken_soul_ring alias to live item_soul_ring")
+local soulRingItem = Mock.NewAbility({ name = "item_soul_ring", isItem = true })
+local dkDone = Mock.NewUnit({
+    name = "npc_dota_hero_dragon_knight", team = TEAM_RADIANT, pid = 0, level = 6,
+    items = { [0] = soulRingItem },
+})
+local diagDone = RV.VerifyItemCompletion("item_broken_soul_ring", dkDone)
+assertTrue(diagDone.valid and diagDone.completed and #diagDone.missing == 0,
+    "RecipeVerifier recognizes Soul Ring completion through broken alias")
+
+-- 3. Patch-Change Auto-Adaptation: simulate Valve changing Soul Ring's recipe in a new patch!
+local prevLeaves = RV.ExpandFullBasicRecipe("item_soul_ring")
+mockRecipes.item_soul_ring = {
+    { "item_ring_of_regen", "item_circlet", "item_recipe_soul_ring" },
+}
+RV.ResetCache()
+local diagPatch = RV.VerifyItemCompletion("item_soul_ring", dkBot, prevLeaves)
+local patchMap = {}
+for i = 1, #diagPatch.missing do patchMap[diagPatch.missing[i]] = true end
+assertTrue(diagPatch.valid and not diagPatch.completed and diagPatch.recipeChanged
+    and patchMap["item_ring_of_regen"] and patchMap["item_circlet"] and not patchMap["item_gauntlets"],
+    "RecipeVerifier dynamically detects mid-patch recipe changes from live GetItemComponents()")
+
+-- 4. Nested Tree-Aware Subtraction: S&Y when hero owns completed Sange + Blade of Alacrity
+local sangeIt = Mock.NewAbility({ name = "item_sange", isItem = true })
+local bladeIt = Mock.NewAbility({ name = "item_blade_of_alacrity", isItem = true })
+local snyBot = Mock.NewUnit({
+    name = "npc_dota_hero_slark", team = TEAM_RADIANT, pid = 1, level = 12,
+    items = { [0] = sangeIt, [1] = bladeIt },
+})
+local snyMissing = RV.ComputeMissingBasicComponents("item_sange_and_yasha", snyBot)
+assertTrue(#snyMissing == 2
+    and ((snyMissing[1] == "item_band_of_elvenskin" and snyMissing[2] == "item_recipe_yasha")
+        or (snyMissing[2] == "item_band_of_elvenskin" and snyMissing[1] == "item_recipe_yasha")),
+    "RecipeVerifier skips entire owned Sange subtree and owned Blade of Alacrity for S&Y")
+
+-- 5. Multi-Recipe Selector (Power Treads variant & cheapest owned branch)
+local robeIt = Mock.NewAbility({ name = "item_robe", isItem = true })
+local treadsBot = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 2, level = 6,
+    items = { [0] = robeIt },
+})
+local ptStr = RV.ComputeMissingBasicComponents("item_power_treads_str", treadsBot)
+local ptAny = RV.ComputeMissingBasicComponents("item_power_treads", treadsBot)
+local hasBelt, hasRobeInAny = false, false
+for i = 1, #ptStr do if ptStr[i] == "item_belt_of_strength" then hasBelt = true end end
+for i = 1, #ptAny do if ptAny[i] == "item_robe" then hasRobeInAny = true end end
+assertTrue(hasBelt and #ptAny == 2 and not hasRobeInAny,
+    "RecipeVerifier picks explicit Treads STR branch or cheapest branch reusing owned Robe")
+
+-- 6. Removed / Invalid Patch Item Detection
+assertTrue(not RV.IsItemValidInCurrentPatch("item_removed_in_future_patch"),
+    "RecipeVerifier immediately flags items removed in a future patch (cost=0, no components)")
+
+-- Restore global mocks
+_G.GetItemComponents = origGetItemComponents
+_G.GetItemCost       = origGetItemCost
+RV.ResetCache()
+
+-- 7. Laning RetreatTP Guards: never TP out to fountain in lane when healthy or safe near own tower!
+Mock.world.gameTime = 300; Mock.world.dotaTime = 300 -- 5:00 laning phase
+local tpItem = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true })
+local laner = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 5,
+    hp = 350, maxHp = 1000, ms = 315, loc = Vector(-3500, -3500, 128), mode = BOT_MODE_RETREAT,
+    items = { [15] = tpItem },
+})
+local laneEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_axe", team = TEAM_DIRE, pid = 5, level = 5,
+    hp = 900, maxHp = 900, ms = 330, loc = Vector(-3100, -3500, 128), canBeSeen = true,
+})
+local alliedT1 = Mock.NewUnit({
+    name = "dota_goodguys_tower1_bot", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 1800, maxHp = 1800, loc = Vector(-3900, -3500, 128),
+})
+Mock.world.currentBot = laner
+Mock.world.heroes = { laner, laneEnemy }
+Mock.world.towers = { [TEAM_RADIANT] = { [TOWER_BOT_1] = alliedT1 } }
+H.ResetCacheForTest()
+local laneTp1 = SV.EvaluateRetreatTP(laner)
+assertTrue((not laneTp1.shouldTP) and laneTp1.reason == "safe_near_allied_lane_tower",
+    "RetreatTP refuses to abandon lane near allied tower at 35% HP (stay & courier regen instead)")
+laner._hp = 600 -- 60% HP even away from tower
+Mock.world.towers = {}
+local laneTp2 = SV.EvaluateRetreatTP(laner)
+assertTrue((not laneTp2.shouldTP) and laneTp2.reason == "lane_hp_healthy_no_tp_needed",
+    "RetreatTP refuses to TP out during laning at 60% HP")
+
+-- 8. Adaptive Itemization preserves active currBuyingItemInPurchaseList & strips starting consumables
+AI.ResetForTest()
+local offRoleBot = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 4, level = 4 })
+offRoleBot.purchaseListInReverseOrder = { "item_sheepstick", "item_soul_ring" }
+offRoleBot.currBuyingItemInPurchaseList = "item_soul_ring"
+AI.SyncRoleBuildIfOffRole(offRoleBot, 4)
+local topItem = offRoleBot.purchaseListInReverseOrder[#offRoleBot.purchaseListInReverseOrder]
+local hasTango = false
+for i = 1, #offRoleBot.purchaseListInReverseOrder do
+    if offRoleBot.purchaseListInReverseOrder[i] == "item_tango" then hasTango = true end
+end
+assertTrue(topItem == "item_soul_ring" and not hasTango,
+    "SyncRoleBuildIfOffRole preserves active in-progress item on top and strips starting Tangos")
+
+-- 9. Zero Teammate-Only C++ API calls on Enemies / Unseen Towers
+local enemyIllusionCalled = false
+local enemyAxe = Mock.NewUnit({ name = "npc_dota_hero_axe", team = TEAM_DIRE, pid = 6, level = 5, canBeSeen = true })
+enemyAxe.IsIllusion = function() enemyIllusionCalled = true; return false end
+Mock.world.currentBot = laner -- TEAM_RADIANT
+assertTrue(H.IsRealHero(enemyAxe) and not enemyIllusionCalled,
+    "H.IsRealHero never calls teammate-only IsIllusion() on enemy heroes")
+
+local unseenMaxHpCalled = false
+local unseenEnemyTower = Mock.NewUnit({
+    name = "npc_dota_badguys_tower1_top", team = TEAM_DIRE, isHero = false, isTower = true, canBeSeen = false,
+})
+unseenEnemyTower.GetMaxHealth = function() unseenMaxHpCalled = true; return 1800 end
+local towerPct = H.GetHealthPct(unseenEnemyTower)
+assertTrue(towerPct == 1.0 and not unseenMaxHpCalled,
+    "H.GetHealthPct never calls GetMaxHealth() on unseen enemy towers")
+
+-- 10. Pro Team Tier 1 & Tier 2 Coordinated Tower Defense!
+local TD = require(GetScriptDirectory() .. "/ImmortalAI/tower_defense")
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+MS.ResetForTest(); H.ResetCacheForTest()
+Mock.world.dotaTime = 600; Mock.world.gameTime = 600 -- 10:00
+
+local midT1 = Mock.NewUnit({
+    name = "dota_goodguys_tower1_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 1400, maxHp = 1800, loc = Vector(-1500, -1400, 128),
+})
+local midT2 = Mock.NewUnit({
+    name = "dota_goodguys_tower2_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 2100, maxHp = 2500, loc = Vector(-3500, -3000, 128),
+})
+local offT1 = Mock.NewUnit({
+    name = "dota_goodguys_tower1_top", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 1200, maxHp = 1800, loc = Vector(-6200, 1800, 128),
+})
+Mock.world.towers = {
+    [TEAM_RADIANT] = { [TOWER_MID_1] = midT1, [TOWER_MID_2] = midT2, [TOWER_TOP_1] = offT1 },
+}
+Mock.world.creeps = {}
+
+local tpSup4 = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true })
+local tpSup5 = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true })
+local tpPos1 = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true })
+
+local allyMid  = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, level = 8, hp = 900, maxHp = 950, loc = Vector(-1800, -1600, 128) })
+local allySup4 = Mock.NewUnit({ name = "npc_dota_hero_earthshaker", team = TEAM_RADIANT, pid = 3, level = 6, hp = 850, maxHp = 900, loc = Vector(-5500, 2000, 128), items = { [15] = tpSup4 } })
+local allySup5 = Mock.NewUnit({ name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, pid = 4, level = 6, hp = 720, maxHp = 750, loc = Vector(3500, -5500, 128), items = { [15] = tpSup5 } })
+local allyCarry = Mock.NewUnit({ name = "npc_dota_hero_antimage", team = TEAM_RADIANT, pid = 0, level = 8, hp = 950, maxHp = 950, loc = Vector(4200, -5800, 128), items = { [15] = tpPos1 } })
+
+local pushE1 = Mock.NewUnit({ name = "npc_dota_hero_death_prophet", team = TEAM_DIRE, pid = 5, level = 8, hp = 1100, maxHp = 1100, loc = Vector(-1300, -1200, 128), canBeSeen = true })
+local pushE2 = Mock.NewUnit({ name = "npc_dota_hero_lion",          team = TEAM_DIRE, pid = 6, level = 6, hp = 800,  maxHp = 800,  loc = Vector(-1250, -1250, 128), canBeSeen = true })
+local pushE3 = Mock.NewUnit({ name = "npc_dota_hero_axe",           team = TEAM_DIRE, pid = 7, level = 7, hp = 1200, maxHp = 1200, loc = Vector(-1200, -1300, 128), canBeSeen = true })
+
+Mock.world.heroes = { allyMid, allySup4, allySup5, allyCarry, pushE1, pushE2, pushE3 }
+Mock.world.currentBot = allySup4
+
+-- 10a. Mid T1 Team Squad Defense: Pos 4 TPs behind Mid T1 with high desire (>=0.78), Pos 1 stays farming at 10m!
+local midT1Des4, midT1Plan4 = TD.EvaluateDefense(allySup4, LANE_MID, 0.25, 4)
+assertTrue(midT1Des4 >= 0.78 and midT1Plan4 ~= nil and midT1Plan4.kind == "tp_defend",
+    "Pro TowerDefense rallies Pos 4 with TP-behind-tower on contested Mid T1 (desire >= 0.78)")
+
+Mock.world.currentBot = allyCarry
+local midT1Des1, midT1Plan1 = TD.EvaluateDefense(allyCarry, LANE_MID, 0.20, 1)
+assertTrue(midT1Plan1 == nil or midT1Plan1.kind ~= "tp_defend",
+    "Pro Pos 1 discipline: early carry at 10:00 keeps farming instead of burning cross-map TP on T1")
+
+-- 10b. Tier 2 Team Squad TP Defense: when Mid T1 is down & 3 enemies hit Mid T2, team rallies with TP (>=0.84)!
+midT1._alive = false
+Mock.world.dotaTime = 1200; Mock.world.gameTime = 1200 -- 20:00
+pushE1._loc = Vector(-3200, -2800, 128)
+pushE2._loc = Vector(-3150, -2850, 128)
+pushE3._loc = Vector(-3100, -2900, 128)
+allyMid._loc = Vector(-3600, -3100, 128)
+Mock.world.currentBot = allySup5
+H.ResetCacheForTest()
+local t2Des5, t2Plan5 = TD.EvaluateDefense(allySup5, LANE_MID, 0.25, 5)
+assertTrue(t2Des5 >= 0.84 and t2Plan5 ~= nil and t2Plan5.kind == "tp_defend" and (t2Plan5.squadCount or 0) >= 3,
+    "Pro TowerDefense rallies full 3-4+ man squad with TP-behind-tower to defend Tier 2")
+
+-- 10c. Anti-1v4 Staging: lone defender at Mid T2 vs 3 enemies holds behind tower while squad TPs in!
+Mock.world.currentBot = allyMid
+allyMid._loc = Vector(-3400, -2950, 128) -- slightly in front of holdPt (-3730, -3230)
+local prevActN = #allyMid._actions
+local staged = TD.ExecuteDefense(allyMid, LANE_MID, {
+    kind = "tower_defend", struct = midT2, tier = 2, eNear = 3, aNear = 1, cNear = 0, squadCount = 4,
+})
+assertTrue(staged and allyMid._actions[prevActN + 1] and allyMid._actions[prevActN + 1].kind == "move",
+    "Pro Anti-1v4 Staging: lone defender holds behind T2 instead of suiciding 1v3 while teammates arrive")
+
+-- 10d. Uncontested Siege Wave: ONLY 1 closest defender responds (wave_clear_defend), far allies don't over-rotate!
+Mock.world.heroes = { allyMid, allySup5 }
+local siegeCreep = Mock.NewUnit({
+    name = "npc_dota_badguys_siege", team = TEAM_DIRE, isHero = false, hp = 800, maxHp = 800,
+    loc = Vector(-3350, -2950, 128), canBeSeen = true,
+})
+Mock.world.creeps = { siegeCreep }
+Mock.world.currentBot = allyMid
+local wDesClose, wPlanClose = TD.EvaluateDefense(allyMid, LANE_MID, 0.20, 2)
+Mock.world.currentBot = allySup5
+local wDesFar, wPlanFar = TD.EvaluateDefense(allySup5, LANE_MID, 0.20, 5)
+assertTrue(wPlanClose ~= nil and wPlanClose.kind == "wave_clear_defend" and wDesClose >= 0.75 and wPlanFar == nil,
+    "Pro Wave-Clear Defense assigns exactly 1 nearby hero to clear Siege wave without pulling far allies")
+
+-- 10e. Pro Trade/Give-Up on Outnumbered Offlane T1: 4 enemies vs 1 lone responder -> trade instead of feeding!
+Mock.world.creeps = {}
+local pushE4 = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 8, level = 8, hp = 900, maxHp = 900, loc = Vector(-6000, 1800, 128), canBeSeen = true })
+pushE1._loc = Vector(-6050, 1850, 128)
+pushE2._loc = Vector(-6100, 1820, 128)
+pushE3._loc = Vector(-6080, 1760, 128)
+allySup4._loc = Vector(-5000, 1600, 128)
+Mock.world.heroes = { allySup4, pushE1, pushE2, pushE3, pushE4 } -- other allies dead/far
+Mock.world.currentBot = allySup4
+local tradeDes, tradePlan = TD.EvaluateDefense(allySup4, LANE_TOP, 0.60, 4)
+assertTrue(tradeDes <= 0.10 and tradePlan ~= nil and tradePlan.kind == "give_up_t1",
+    "Pro Objective Trading abandons outnumbered Offlane T1 vs 4 enemies when team cannot rally")
+end)()
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

@@ -1146,16 +1146,18 @@ function Item.IsItemInHero( sItemName )
 end
 
 function Item.IsItemInTargetHero( sItemName, bot )
-	--7.33
+	--7.33+
 	if sItemName == 'item_double_flask'
 	then return Item.IsItemInHero( 'item_flask' ) end
-	
-	if sItemName == 'item_flask' and GetItemStockCount( 'item_flask' ) == 0
-	then return true end
-	
 
 	if tDefineItemRealName[sItemName] ~= nil
 	then return Item.IsItemInHero( tDefineItemRealName[sItemName] ) end
+
+	-- Map legacy broken_* aliases to their real completed item name
+	if sItemName == 'item_broken_soul_ring' then return Item.IsItemInTargetHero( 'item_soul_ring', bot ) end
+	if sItemName == 'item_broken_silver_edge' then return Item.IsItemInTargetHero( 'item_silver_edge', bot ) end
+	if sItemName == 'item_broken_bfury' then return Item.IsItemInTargetHero( 'item_bfury', bot ) end
+	if sItemName == 'item_broken_hurricane_pike' then return Item.IsItemInTargetHero( 'item_hurricane_pike', bot ) end
 
 	if string.find( sItemName, 'item_double' ) ~= nil
 	then return Item.GetItemCountInSolt( bot, string.gsub( sItemName, "_double", "" ), 0, 8 ) >= 2 end
@@ -1173,11 +1175,30 @@ function Item.IsItemInTargetHero( sItemName, bot )
 	return nItemSolt >= 0 and ( nItemSolt <= 8 or Item.IsTopItem( sItemName ) )
 end
 
---获取物品当前不重复基础构造
+-- Patch-proof live recipe expansion via ImmortalAI/recipe_verifier.lua
+local okRV, RecipeVerifier = pcall(require, GetScriptDirectory() .. '/ImmortalAI/recipe_verifier')
+if not okRV then RecipeVerifier = nil end
+
+--获取物品当前不重复基础构造 (Live GetItemComponents verified for every patch!)
 function Item.GetBasicItems( sItemList )
 
 	local bot = GetBot()
 	local tBasicItem = {}
+
+	if RecipeVerifier and RecipeVerifier.ComputeMissingBasicComponents and type(sItemList) == "table" then
+		if #sItemList == 1 then
+			local missing = RecipeVerifier.ComputeMissingBasicComponents(sItemList[1], bot, Item)
+			return missing
+		end
+		local ownedPool = RecipeVerifier.GetOwnedItemCounts(bot)
+		for _, v in ipairs(sItemList) do
+			local subMissing = RecipeVerifier.ComputeMissingBasicComponents(v, bot, Item)
+			for i = 1, #subMissing do
+				tBasicItem[#tBasicItem + 1] = subMissing[i]
+			end
+		end
+		return tBasicItem
+	end
 
 	for i, v in pairs( sItemList )
 	do
@@ -1185,15 +1206,22 @@ function Item.GetBasicItems( sItemList )
 		if bRepeatedItem == false
 			or v == bot.sLastRepeatItem
 		then
-			if Item[v] ~= nil	
-			then		
-				for _, w in pairs( Item.GetBasicItems( Item[v] ) )
+			local comps = Item[v]
+			if comps == nil and GetItemComponents then
+				local okC, raw = pcall(GetItemComponents, v)
+				if okC and type(raw) == "table" and type(raw[1]) == "table" and #raw[1] > 0 then
+					comps = raw[1]
+					Item[v] = comps
+				end
+			end
+			if comps ~= nil
+			then
+				for _, w in pairs( Item.GetBasicItems( comps ) )
 				do
 					tBasicItem[#tBasicItem + 1] = w
 				end
-			elseif Item[v] == nil
-				then
-					tBasicItem[#tBasicItem + 1] = v
+			else
+				tBasicItem[#tBasicItem + 1] = v
 			end
 		else
 			if Item.GetItemCount( GetBot(), v ) <= 1 --能修复"两个"系列重复的问题

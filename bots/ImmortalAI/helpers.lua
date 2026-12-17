@@ -119,11 +119,24 @@ function H.IsValidEnemy(u)
 end
 
 function H.IsRealHero(u)
-    return H.IsValidUnit(u) and u:IsHero() and not u:IsIllusion()
+    if not H.IsValidUnit(u) or not u:IsHero() then return false end
+    -- Valve C++ API only permits IsIllusion() on teammates; on enemies check modifier_illusion!
+    local myTeam = GetTeam and GetTeam() or nil
+    if myTeam and u.GetTeam and u:GetTeam() ~= myTeam then
+        if u.HasModifier and u:HasModifier("modifier_illusion") then
+            return false
+        end
+        return true
+    end
+    return not (u.IsIllusion and u:IsIllusion())
 end
 
 function H.GetHealthPct(u)
     if not H.IsValidUnit(u) then return 0 end
+    local myTeam = GetTeam and GetTeam() or nil
+    if myTeam and u.GetTeam and u:GetTeam() ~= myTeam and u.CanBeSeen and not u:CanBeSeen() then
+        return 1.0
+    end
     local maxHp = u:GetMaxHealth() or 1
     if maxHp <= 0 then return 0 end
     return (u:GetHealth() or 0) / maxHp

@@ -423,6 +423,24 @@ function SV.EvaluateRetreatTP(bot)
         return no
     end
 
+    -- During laning (<11m), NEVER burn a TP to fountain at moderate/high HP or when safe near our own tower!
+    -- Buy a Salve/Tango with courier instead of abandoning lane XP & gold.
+    local curHpPct = U.GetHealthPct(bot)
+    local nowT = (DotaTime and DotaTime()) or 0
+    if nowT < 11 * 60 then
+        if curHpPct > 0.45 and #enemies <= 2 then
+            no.reason = "lane_hp_healthy_no_tp_needed"
+            return no
+        end
+        if curHpPct > 0.22 and #enemies <= 2 then
+            local myTowers = bot.GetNearbyTowers and (bot:GetNearbyTowers(1350, false) or {}) or {}
+            if #myTowers > 0 then
+                no.reason = "safe_near_allied_lane_tower"
+                return no
+            end
+        end
+    end
+
     -- 1. CHECK ENEMY TP CANCELS (using live enemy_intel cooldowns + basher/pierce threats!)
     local threat = EI.GetThreatAt(team, bLoc, 1250)
     local isBkb = bot:IsMagicImmune()

@@ -263,7 +263,8 @@ local function estimateTeamMetrics(team)
     local mins = now / 60.0
     local phase = (mins < 12) and "early" or ((mins < 28) and "mid" or ((mins < 45) and "late" or "ultraLate"))
 
-    local listKey = (GetTeam and GetTeam() == team) and UNIT_LIST_ALLIED_HEROES or UNIT_LIST_ENEMY_HEROES
+    local isMyTeam = (not GetTeam) or (GetTeam() == team)
+    local listKey = isMyTeam and UNIT_LIST_ALLIED_HEROES or UNIT_LIST_ENEMY_HEROES
     if GetUnitList and listKey then
         local units = GetUnitList(listKey) or {}
         for i = 1, #units do
@@ -271,7 +272,22 @@ local function estimateTeamMetrics(team)
             if u and (not u.IsNull or not u:IsNull()) and U.IsRealHero(u) then
                 count = count + 1
                 local lvl = (u.GetLevel and u:GetLevel()) or 1
-                local nw  = (u.GetNetWorth and u:GetNetWorth()) or (600 + lvl * 650)
+                local nw
+                if isMyTeam and u.GetNetWorth then
+                    nw = u:GetNetWorth() or (600 + lvl * 650)
+                else
+                    -- Legal enemy NW estimation (Valve forbids GetNetWorth on non-teammates!)
+                    local itemSum = 0
+                    if u.GetItemInSlot and GetItemCost and (not u.CanBeSeen or u:CanBeSeen()) then
+                        for sl = 0, 5 do
+                            local it = u:GetItemInSlot(sl)
+                            if it and it.GetName then
+                                itemSum = itemSum + (GetItemCost(it:GetName()) or 0)
+                            end
+                        end
+                    end
+                    nw = math.max(600 + lvl * 650, itemSum + 800)
+                end
                 totalNW  = totalNW + nw
                 totalLvl = totalLvl + lvl
                 if u.FindItemSlot and u:FindItemSlot("item_aegis") >= 0 then

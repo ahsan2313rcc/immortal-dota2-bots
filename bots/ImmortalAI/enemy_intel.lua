@@ -268,8 +268,12 @@ local function estimateDefaultCd(abName, isUlt)
     return 14
 end
 
+local function isLiveEngineUserdata(obj)
+    return type(obj) == "userdata"
+end
+
 local function readCooldownRemaining(ab)
-    if not ab then return 0 end
+    if not ab or isLiveEngineUserdata(ab) then return 0 end
     if ab.GetCooldownTimeRemaining then
         local ok, rem = pcall(ab.GetCooldownTimeRemaining, ab)
         if ok and type(rem) == "number" and rem > 0 then
@@ -280,7 +284,7 @@ local function readCooldownRemaining(ab)
 end
 
 local function readMaxCooldown(ab, abName, isUlt)
-    if ab and ab.GetCooldown then
+    if ab and (not isLiveEngineUserdata(ab)) and ab.GetCooldown then
         local ok, cd = pcall(ab.GetCooldown, ab)
         if ok and type(cd) == "number" and cd > 0 then
             return cd
@@ -303,27 +307,30 @@ local function observeAbilityOrItem(rec, ab, now, isItem)
     local isUlt = (not isItem) and (ab.IsUltimate and ab:IsUltimate() or false) or false
     local castRange = (ab.GetCastRange and ab:GetCastRange()) or 0
     local manaCost = (ab.GetManaCost and ab:GetManaCost()) or 0
-    local cdReady = true
-    if ab.IsCooldownReady then
-        cdReady = ab:IsCooldownReady() and true or false
-    end
-    local cdRem = readCooldownRemaining(ab)
     local maxCd = readMaxCooldown(ab, name, isUlt)
 
     local prev = rec.abilities[name]
-    local readyAt = now
-    if cdRem > 0.05 then
-        readyAt = now + cdRem
-    elseif not cdReady then
-        if prev and prev.readyAt and prev.readyAt > now + 0.5 then
-            -- Keep existing countdown timer if already tracking this CD
-            readyAt = prev.readyAt
-        else
-            -- Just observed going on cooldown (cast detected!)
-            readyAt = now + maxCd
+    local readyAt = (prev and prev.readyAt and prev.readyAt > now) and prev.readyAt or now
+
+    -- On live Dota 2 servers (userdata), NEVER call teammate-only IsCooldownReady / GetCooldownTimeRemaining
+    -- on enemy abilities (Signals A-E track enemy casts, modifiers, blink jumps & ally debuffs legally!).
+    if not isLiveEngineUserdata(ab) then
+        local cdReady = true
+        if ab.IsCooldownReady then
+            cdReady = ab:IsCooldownReady() and true or false
         end
-    else
-        readyAt = now
+        local cdRem = readCooldownRemaining(ab)
+        if cdRem > 0.05 then
+            readyAt = now + cdRem
+        elseif not cdReady then
+            if prev and prev.readyAt and prev.readyAt > now + 0.5 then
+                readyAt = prev.readyAt
+            else
+                readyAt = now + maxCd
+            end
+        else
+            readyAt = now
+        end
     end
 
     rec.abilities[name] = {
@@ -609,19 +616,31 @@ function EI.Update(team, forceRefresh)
                     end
                 end
 
-                -- SIGNAL D: Damage-Induced 3s Blink Dagger Mute!
-                if e.TimeSinceDamagedByAnyHero then
-                    local tDmg = e:TimeSinceDamagedByAnyHero() or 99
-                    if tDmg >= 0 and tDmg < 2.8 then
-                        local muteRem = 3.0 - tDmg
-                        for _, bItem in ipairs({ "item_blink", "item_swift_blink", "item_overwhelming_blink", "item_arcane_blink" }) do
-                            if rec.knownItems[bItem] then
-                                local entry = rec.abilities[bItem]
-                                if entry then
-                                    entry.readyAt = math.max(entry.readyAt or now, now + muteRem)
-                                else
-                                    markAbilityOnCooldown(rec, bItem, muteRem, now, false, true)
-                                end
+                -- SIGNAL D: Damage-Induced 3s Blink Dagger Mute (uses legal HP-drop delta on live Valve servers!)
+                local tDmg = 99
+                local curHp = (e.GetHealth and e:GetHealth()) or nil
+                if curHp then
+                    if rec.lastObservedHp and (rec.lastObservedHp - curHp) >= 18 then
+                        rec.lastDamagedAt = now
+                    end
+                    rec.lastObservedHp = curHp
+                    if rec.lastDamagedAt then
+                        tDmg = now - rec.lastDamagedAt
+                    end
+                end
+                if (not isLiveEngineUserdata(e)) and e.TimeSinceDamagedByAnyHero then
+                    local mockTdmg = e:TimeSinceDamagedByAnyHero() or 99
+                    if mockTdmg >= 0 and mockTdmg < tDmg then tDmg = mockTdmg end
+                end
+                if tDmg >= 0 and tDmg < 2.8 then
+                    local muteRem = 3.0 - tDmg
+                    for _, bItem in ipairs({ "item_blink", "item_swift_blink", "item_overwhelming_blink", "item_arcane_blink" }) do
+                        if rec.knownItems[bItem] then
+                            local entry = rec.abilities[bItem]
+                            if entry then
+                                entry.readyAt = math.max(entry.readyAt or now, now + muteRem)
+                            else
+                                markAbilityOnCooldown(rec, bItem, muteRem, now, false, true)
                             end
                         end
                     end

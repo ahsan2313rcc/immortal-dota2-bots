@@ -5358,8 +5358,14 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 	then
 
 		--第一种情况:无敌人无大药回家恢复
-		if botHP < 0.19
-			and ( bot:WasRecentlyDamagedByAnyHero( 8.0 ) or botHP < 0.12 )
+		-- ImmortalAI Sustain Discipline: NEVER TP to fountain during laning (<11m) if we have gold
+		-- to courier a Salve (>=110g) or are safe near our own tower! Stay in lane for XP & gold!
+		local inEarlyLane = (DotaTime() < 11 * 60)
+		local canBuySalve = (bot:GetGold() >= 110)
+		local nearAlliedTower = #(bot:GetNearbyTowers(1600, false) or {}) > 0
+		if botHP < (inEarlyLane and 0.12 or 0.16)
+			and (not (inEarlyLane and (canBuySalve or nearAlliedTower)))
+			and ( bot:WasRecentlyDamagedByAnyHero( 8.0 ) or botHP < 0.10 )
 			and botName ~= 'npc_dota_hero_huskar'
 			and ( botName ~= 'npc_dota_hero_slark' or bot:GetLevel() <= 5 )
 			and nEnemyCount == 0
@@ -5369,7 +5375,7 @@ X.ConsiderItemDesire["item_tpscroll"] = function( hItem )
 			and not bot:HasModifier( "modifier_juggernaut_healing_ward_heal" )
 			and not bot:HasModifier( "modifier_item_urn_heal" )
 			and not bot:HasModifier( "modifier_item_spirit_vessel_heal" )
-			and bot:DistanceFromFountain() > nMinTPDistance
+			and bot:DistanceFromFountain() > (nMinTPDistance + 800)
 		then
 			tpLoc = J.GetTeamFountain()
 			sCastMotive = '撤退:1'

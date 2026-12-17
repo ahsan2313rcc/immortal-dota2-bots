@@ -11,6 +11,8 @@ local okImmortalItems, ImmortalItems = pcall(require, GetScriptDirectory()..'/Im
 if not okImmortalItems then ImmortalItems = nil end
 local okImmortalBB, ImmortalBuyback = pcall(require, GetScriptDirectory()..'/ImmortalAI/buyback_logic')
 if not okImmortalBB then ImmortalBuyback = nil end
+local okRV, RecipeVerifier = pcall(require, GetScriptDirectory()..'/ImmortalAI/recipe_verifier')
+if not okRV then RecipeVerifier = nil end
 
 local X = {}
 
@@ -205,7 +207,6 @@ local function GeneralPurchase()
 
 	if bot.currBuyingBasicItem == "item_infused_raindrop"
 		or bot.currBuyingBasicItem == "item_tome_of_knowledge"
-		or bot.currBuyingBasicItem == "item_flask"
 	then
 		if GetItemStockCount( bot.currBuyingBasicItem ) <= 0
 		then
@@ -335,8 +336,12 @@ local function GeneralPurchase()
 				ClearCurrBuyingBasicItemList()
 				bot.SecretShop = false
 				return
-			elseif GetItemStockCount(bot.currBuyingBasicItem) < 1 then
-				-- out of stock → don’t block the queue
+			elseif res == PURCHASE_ITEM_OUT_OF_STOCK
+				or res == PURCHASE_ITEM_INVALID_ITEM_NAME
+				or res == PURCHASE_ITEM_DISALLOWED_ITEM
+				or GetItemStockCount(bot.currBuyingBasicItem) == 0
+			then
+				-- Truly out of stock or removed/disallowed in this patch -> skip safely
 				ClearCurrBuyingBasicItemList()
 				bot.SecretShop = false
 				return
@@ -353,18 +358,30 @@ local function GeneralPurchase()
 			if Utils.CountBackpackEmptySpace(bot) > 0 -- has empty slot
 			or bot:DistanceFromSecretShop() > 700
 			then
-				if bot:ActionImmediate_PurchaseItem( bot.currBuyingBasicItem ) == PURCHASE_ITEM_SUCCESS
+				local res = bot:ActionImmediate_PurchaseItem( bot.currBuyingBasicItem )
+				if res == PURCHASE_ITEM_SUCCESS
 				then
 					ClearCurrBuyingBasicItemList()
 					bot.SecretShop = false
 					return
-				else
-					if GetItemStockCount(bot.currBuyingBasicItem ) < 1 then
-						-- out of stock, skip that item.
-						ClearCurrBuyingBasicItemList()
-						bot.SecretShop = false
-					else
-						print( botName.." 未能购买物品 "..bot.currBuyingBasicItem.." : "..tostring( bot:ActionImmediate_PurchaseItem( bot.currBuyingBasicItem ) ) )
+				elseif res == PURCHASE_ITEM_NOT_AT_SECRET_SHOP then
+					-- Patch moved this component to Secret Shop! Dispatch courier cleanly.
+					bot.bPurchaseFromSecret = true
+					bot.SecretShop = true
+					return
+				elseif res == PURCHASE_ITEM_OUT_OF_STOCK
+					or res == PURCHASE_ITEM_INVALID_ITEM_NAME
+					or res == PURCHASE_ITEM_DISALLOWED_ITEM
+					or GetItemStockCount(bot.currBuyingBasicItem) == 0
+				then
+					-- Truly out of stock (== 0, NOT -1 unlimited!) or invalid in current patch
+					ClearCurrBuyingBasicItemList()
+					bot.SecretShop = false
+					return
+				elseif res == PURCHASE_ITEM_INVENTORY_FULL then
+					-- Do NOT drop component! Dispatch courier to clear stash if possible.
+					if courier ~= nil and GetCourierState(courier) == COURIER_STATE_AT_BASE then
+						bot:ActionImmediate_Courier(courier, COURIER_ACTION_TAKE_AND_TRANSFER_ITEMS)
 					end
 				end
 			end
@@ -433,17 +450,18 @@ local function TurboModeGeneralPurchase()
 	if bot:GetGold() >= cost
 		and bot:GetItemInSlot( 14 ) == nil
 	then
-		if bot:ActionImmediate_PurchaseItem( bot.currBuyingBasicItem ) == PURCHASE_ITEM_SUCCESS
+		local res = bot:ActionImmediate_PurchaseItem( bot.currBuyingBasicItem )
+		if res == PURCHASE_ITEM_SUCCESS
 		then
 			ClearCurrBuyingBasicItemList()
 			return
-		else
-			if GetItemStockCount(bot.currBuyingBasicItem ) < 1 then
-				-- out of stock, skip that item.
-				ClearCurrBuyingBasicItemList()
-			else
-				print( botName.." 未能购买物品 "..bot.currBuyingBasicItem.." : "..tostring( bot:ActionImmediate_PurchaseItem( bot.currBuyingBasicItem ) ) )
-			end
+		elseif res == PURCHASE_ITEM_OUT_OF_STOCK
+			or res == PURCHASE_ITEM_INVALID_ITEM_NAME
+			or res == PURCHASE_ITEM_DISALLOWED_ITEM
+			or GetItemStockCount(bot.currBuyingBasicItem) == 0
+		then
+			-- Truly out of stock or removed/invalid in current patch
+			ClearCurrBuyingBasicItemList()
 		end
 	end
 end
@@ -779,91 +797,47 @@ function ItemPurchaseThink()
 		end
 	end
 
-	-- Init Healing Items in Lane; works for now
-	if J.IsInLaningPhase()
-	then
-		if botLevel < 6
+	-- ImmortalAI Reliable Lane Sustain (Salves, Tangos & Clarities — fixes OHA's broken GetItemStockCount('item_flask') > 1 bug!)
+	if (J.IsInLaningPhase() or (DotaTime() < 12 * 60 and botLevel <= 8))
 		and bot:IsAlive()
-		and botCourierValue == 0
-		and bot:FindItemSlot('item_flask') < 0
-		and bot:FindItemSlot('item_tango') < 0
-		and botDistanceFromFountain > 2000
-		and botStashValue == 0
+		and botDistanceFromFountain > 1800
 		and not bot:HasModifier('modifier_elixer_healing')
 		and not bot:HasModifier('modifier_filler_heal')
 		and not bot:HasModifier('modifier_flask_healing')
 		and not bot:HasModifier('modifier_fountain_aura_buff')
 		and not bot:HasModifier('modifier_juggernaut_healing_ward_heal')
 		and not bot:HasModifier('modifier_warlock_shadow_word')
-		and not IsThereHealingInStash(bot)
-		and Item.GetEmptyInventoryAmount(bot) >= 1
-		and J.GetHP(bot) < 0.5
-		then
-			local partner = J.GetLanePartner(bot)
+		and (bot._lastLaneRegenBuyAt == nil or (DotaTime() - bot._lastLaneRegenBuyAt) >= 16.0)
+	then
+		local hasFlask = _countOwnedEverywhere(bot, 'item_flask') > 0
+		local hasTango = _countOwnedEverywhere(bot, 'item_tango') > 0
+		local hasClarity = _countOwnedEverywhere(bot, 'item_clarity') > 0
+		local hasBottleCharges = J.HasItem(bot, 'item_bottle') and Item.GetItemCharges(bot, 'item_bottle') > 0
+		local hasSlot = Item.GetEmptyInventoryAmount(bot) >= 1 or Item.GetEmptyBackpackAmount(bot) >= 1
 
-			if bot:GetHealthRegen() <= 10
+		if hasSlot and not hasBottleCharges then
+			-- 1. Urgent Healing Salve when < 55% HP so bot sustains in lane instead of TPing to fountain!
+			if J.GetHP(bot) < 0.55 and not hasFlask and bot:GetHealthRegen() <= 14
+				and botGold >= GetItemCost('item_flask')
 			then
-				if J.IsCore(bot)
-				then
-					if partner ~= nil
-					then
-						if partner:FindItemSlot('item_flask') < 0
-						and partner:FindItemSlot('item_tango') < 0
-						and Item.GetItemCharges(bot, 'item_flask') <= 0
-						and botGold >= GetItemCost('item_flask')
-						and GetItemStockCount('item_flask') > 1
-						then
-							bot:ActionImmediate_PurchaseItem('item_flask')
-						end
-					else
-						if Item.GetItemCharges(bot, 'item_flask') <= 0
-						and botGold >= GetItemCost('item_flask')
-						and GetItemStockCount('item_flask') > 1
-						and (not J.HasItem(bot, 'item_bottle')
-							or (J.HasItem(bot, 'item_bottle') and Item.GetItemCharges(bot, 'item_bottle') <= 0))
-						then
-							bot:ActionImmediate_PurchaseItem('item_flask')
-						end
-					end
-				else
-					if Item.GetItemCharges(bot, 'item_flask') <= 0
-					and botGold >= GetItemCost('item_flask')
-					and GetItemStockCount('item_flask') > 1
-					then
-						bot:ActionImmediate_PurchaseItem('item_flask')
-					end
-				end
-			else
-				if J.IsCore(bot)
-				then
-					if partner ~= nil
-					then
-						if partner:FindItemSlot('item_flask') < 0
-						and partner:FindItemSlot('item_tango') < 0
-						and partner ~= nil
-						and Item.GetItemCharges(bot, 'item_tango') <= 0
-						and botGold >= GetItemCost('item_tango')
-						and GetItemStockCount('item_flask') > 1
-						then
-							bot:ActionImmediate_PurchaseItem('item_tango')
-						end
-					else
-						if Item.GetItemCharges(bot, 'item_flask') <= 0
-						and GetItemStockCount('item_flask') > 1
-						and botGold >= GetItemCost('item_flask')
-						and (not J.HasItem(bot, 'item_bottle')
-							or (J.HasItem(bot, 'item_bottle') and Item.GetItemCharges(bot, 'item_bottle') <= 0))
-						then
-							bot:ActionImmediate_PurchaseItem('item_flask')
-						end
-					end
-				else
-					if Item.GetItemCharges(bot, 'item_tango') <= 0
-					and botGold >= GetItemCost('item_tango')
-					then
-						bot:ActionImmediate_PurchaseItem('item_tango')
-					end
-				end
+				bot:ActionImmediate_PurchaseItem('item_flask')
+				bot._lastLaneRegenBuyAt = DotaTime()
+			-- 2. Tango top-up when < 72% HP and out of Tangos/Salves in early lane
+			elseif DotaTime() < 9 * 60 and J.GetHP(bot) < 0.72 and not hasTango and not hasFlask
+				and not bot:HasModifier('modifier_tango_heal')
+				and bot:GetHealthRegen() <= 10
+				and botGold >= GetItemCost('item_tango')
+			then
+				bot:ActionImmediate_PurchaseItem('item_tango')
+				bot._lastLaneRegenBuyAt = DotaTime()
+			-- 3. Clarity mana sustain when < 30% MP in lane
+			elseif DotaTime() < 10 * 60 and J.GetMP(bot) < 0.30 and not hasClarity
+				and not bot:HasModifier('modifier_clarity_potion')
+				and bot:GetMaxMana() >= 250
+				and botGold >= GetItemCost('item_clarity')
+			then
+				bot:ActionImmediate_PurchaseItem('item_clarity')
+				bot._lastLaneRegenBuyAt = DotaTime()
 			end
 		end
 	end
@@ -1188,7 +1162,7 @@ function ItemPurchaseThink()
 	if bot.currBuyingItemInPurchaseList == nil
 	and #bot.currBuyingBasicItemList == 0
 	then
-		-- Skip duplicate basic boots (not upgrades like greaves/travel/bearing)
+		-- Skip duplicate basic boots AND any items removed/invalid in the current Dota 2 patch
 		while #bot.purchaseListInReverseOrder > 0 do
 			local nextItem = bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder]
 			if tRawBootsOnly[nextItem] and (Item.HasBuyBoots(bot)
@@ -1198,6 +1172,9 @@ function ItemPurchaseThink()
 				or Item.HasItem(bot, 'item_boots_of_bearing'))
 			then
 				print("[Purchase] Skipping "..nextItem.." — already have boots")
+				bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder] = nil
+			elseif RecipeVerifier and not RecipeVerifier.IsItemValidInCurrentPatch(nextItem, Item) then
+				print("[Purchase] Skipping "..tostring(nextItem).." — not valid in current patch")
 				bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder] = nil
 			else
 				break
@@ -1210,7 +1187,13 @@ function ItemPurchaseThink()
 		end
 
 		bot.currBuyingItemInPurchaseList = bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder]
-		local basicItemTable = Item.GetBasicItems( { bot.currBuyingItemInPurchaseList } )
+		local basicItemTable, exactReqCounts
+		if RecipeVerifier and RecipeVerifier.ComputeMissingBasicComponents then
+			basicItemTable, exactReqCounts = RecipeVerifier.ComputeMissingBasicComponents(bot.currBuyingItemInPurchaseList, bot, Item)
+		else
+			basicItemTable = Item.GetBasicItems( { bot.currBuyingItemInPurchaseList } )
+			exactReqCounts = _buildRequiredCounts(basicItemTable)
+		end
 		-- original behavior: reverse-half interleave to spread purchases
 		for i = 1, math.ceil( #basicItemTable / 2 )
 		do
@@ -1218,51 +1201,103 @@ function ItemPurchaseThink()
 			bot.currBuyingBasicItemList[#basicItemTable-i+1] = basicItemTable[i]
 		end
 		bot.currBuyingBasicItemRefList = Utils.Deepcopy(bot.currBuyingBasicItemList)
-		-- build the required counts map for dedupe and re-buy-missing
-		bot.currBuyingRequiredCounts = _buildRequiredCounts(bot.currBuyingBasicItemRefList)
+		-- exact leaf target counts from live patch recipe (handles 2x Gauntlets for Soul Ring, etc.)
+		bot.currBuyingRequiredCounts = exactReqCounts or _buildRequiredCounts(bot.currBuyingBasicItemRefList)
 		-- proactively drop already-satisfied components to avoid overbuying
 		_popIfNoLongerNeeded()
 	end
 
+	-- Helper: safely remove a specific item from purchaseListInReverseOrder (even if counter-items were inserted above it!)
+	local function _removeFromPurchaseQueue(targetName)
+		local rev = bot.purchaseListInReverseOrder
+		if not rev or #rev == 0 then return end
+		if rev[#rev] == targetName then
+			rev[#rev] = nil
+			return
+		end
+		for idx = #rev, 1, -1 do
+			if rev[idx] == targetName then
+				table.remove(rev, idx)
+				return
+			end
+		end
+		-- Fallback: pop top
+		rev[#rev] = nil
+	end
+
+	-- Anti-stash-full deadlock: if stash slot 14 is full and courier is idle/at base, dispatch it immediately!
+	if bot:GetItemInSlot(14) ~= nil and bot.theCourier ~= nil and GetCourierState(bot.theCourier) == COURIER_STATE_AT_BASE then
+		bot:ActionImmediate_Courier(bot.theCourier, COURIER_ACTION_TAKE_AND_TRANSFER_ITEMS)
+	end
+
 	if #bot.currBuyingBasicItemList == 0
 	then
-		if Item.IsItemInHero( bot.currBuyingItemInPurchaseList )
-			or bot.currBuyingItemInPurchaseList == "item_aghanims_shard"
+		local currTarget = bot.currBuyingItemInPurchaseList
+		local realTarget = (RecipeVerifier and RecipeVerifier.ResolveRealItemName(currTarget)) or currTarget
+		local isDone = currTarget == nil
+			or Item.IsItemInHero( currTarget )
+			or (realTarget ~= currTarget and Item.IsItemInHero( realTarget ))
+			or currTarget == "item_aghanims_shard"
 			or (
 				bot == Utils.GetLoneDruid(bot).hero
 				and Utils.GetLoneDruid(bot).bear ~= nil
 				and Item.GetItemTotalWorthInSlots(Utils.GetLoneDruid(bot).bear) < 28000
-				and Item.IsItemInTargetHero(bot.currBuyingItemInPurchaseList, Utils.GetLoneDruid(bot).bear)
+				and Item.IsItemInTargetHero(currTarget, Utils.GetLoneDruid(bot).bear)
 			)
-			or bot.countInvCheck > (GetGameMode() == GAMEMODE_ARDM and 30 or 3 * 60) -- ARDM: 30s timeout, normal: 3min
-		then
-			-- skip it and continue next
+
+		-- Fast anti-deadlock timeout: never hoard gold for 3 minutes on an uncompletable item!
+		local maxWaitTicks = (GetGameMode() == GAMEMODE_ARDM) and 10 or 16
+		if isDone or bot.countInvCheck >= maxWaitTicks then
 			bot.countInvCheck = 0
+			bot.rebuildCount = 0
+			_removeFromPurchaseQueue(currTarget)
 			_resetCurrentTarget()
-			bot.purchaseListInReverseOrder[#bot.purchaseListInReverseOrder] = nil
 		elseif currentTime > bot.lastInvCheck + 1.0 then
 			bot.lastInvCheck = currentTime
-			if bot.rebuildCount < 3 and botCourierValue == 0 and botStashValue == 0 and botName ~= "npc_dota_hero_lone_druid" then
+			local isOutfit = currTarget and string.find(currTarget, "_outfit") ~= nil
+			if isOutfit then
+				-- Outfits are early bundles; once their basic list is empty, advance cleanly after a brief 4s check!
+				bot.countInvCheck = bot.countInvCheck + 4
+			elseif bot.rebuildCount < 2 and botCourierValue == 0 and botName ~= "npc_dota_hero_lone_druid" then
 				bot.rebuildCount = bot.rebuildCount + 1
-				-- try rebuild it based on what's actually missing
-				local newList = Item.GetReducedPurchaseList(bot, bot.currBuyingBasicItemRefList)
-				for _, value in pairs(newList) do
-					if not Item.IsItemInHero(value) then
-						bot.currBuyingBasicItemList[#bot.currBuyingBasicItemList+1] = value
+				-- Live patch-proof verification: re-query Valve's GetItemComponents() & exact owned inventory!
+				if RecipeVerifier and RecipeVerifier.VerifyItemCompletion then
+					local diag = RecipeVerifier.VerifyItemCompletion(currTarget, bot, bot.currBuyingBasicItemRefList, Item)
+					if not diag.valid or diag.completed then
+						bot.countInvCheck = maxWaitTicks
+					elseif diag.missing and #diag.missing > 0 then
+						bot.currBuyingBasicItemList = diag.missing
+						bot.currBuyingRequiredCounts = diag.reqCounts
+						_popIfNoLongerNeeded()
+					else
+						bot.countInvCheck = bot.countInvCheck + 2
+					end
+				else
+					local refList = bot.currBuyingBasicItemRefList or {}
+					local neededMap = _buildRequiredCounts(refList)
+					local missingList = {}
+					for compName, reqCnt in pairs(neededMap) do
+						local ownedCnt = _countOwnedEverywhere(bot, compName)
+						for _ = ownedCnt + 1, reqCnt do
+							missingList[#missingList + 1] = compName
+						end
+					end
+					if #missingList > 0 then
+						bot.currBuyingBasicItemList = missingList
+						bot.currBuyingRequiredCounts = neededMap
+						_popIfNoLongerNeeded()
+					else
+						bot.countInvCheck = bot.countInvCheck + 2
 					end
 				end
-				-- refresh counts after rebuild
-				bot.currBuyingRequiredCounts = _buildRequiredCounts(bot.currBuyingBasicItemList)
-				_popIfNoLongerNeeded()
 			else
-				-- and can't finish even with lots of gold
-				if botGold > GetItemCost(bot.currBuyingItemInPurchaseList) * 2 and botGold >= 2000 then
-					bot.countInvCheck = bot.countInvCheck + 1
-				end
+				-- Always advance anti-deadlock counter so a stuck item NEVER freezes purchasing forever!
+				bot.countInvCheck = bot.countInvCheck + 2
 			end
 		end
 	elseif #bot.currBuyingBasicItemList > 0
 	then
+		bot.countInvCheck = 0
 		if bot.currBuyingBasicItem == nil
 		then
 			bot.currBuyingBasicItem = _popIfNoLongerNeeded()
