@@ -103,11 +103,158 @@ local function hasLaneCoreNearby(bot, allies)
 end
 
 --------------------------------------------------------------------------------
+-- Public API: Pro Lane Trade & Time-To-Kill (TTK) Calculator
+-- Before trading blows or committing for a kill in lane, computes:
+--   * myOutDmg / myDps   (bot + nearby healthy lane partner over 3.0s)
+--   * inDmg    / inDps   (target + enemy lane partner + aggro'd enemy lane creeps + tower)
+--   * myTTK    = enemyEhp / myDps  (how fast WE kill THEM)
+--   * enemyTTK = myEhp    / inDps  (how fast THEY + creeps kill US)
+--   * tradeRatio = myOutDmg / inDmg (>1.0 = we win the trade; <0.88 = we lose the trade!)
+--
+-- Returns: {
+--   verdict     = "COMMIT_KILL" | "WINNING_POKE" | "LOSING_TRADE" | "NEUTRAL",
+--   shouldKill  = bool,
+--   winsTrade   = bool,
+--   losingTrade = bool,
+--   myOutDmg    = number,
+--   inDmg       = number,
+--   myTTK       = number,
+--   enemyTTK    = number,
+--   tradeRatio  = number,
+--   creepAggro  = number,
+--   reason      = string,
+-- }
+--------------------------------------------------------------------------------
+function LB.EvaluateLaneTrade(bot, target, nearAllies, nearEnemies, enemyCreeps)
+    local empty = {
+        verdict = "NEUTRAL", shouldKill = false, winsTrade = false, losingTrade = false,
+        myOutDmg = 0, inDmg = 0, myTTK = 99, enemyTTK = 99, tradeRatio = 1.0,
+        creepAggro = 0, reason = "invalid",
+    }
+    if not U.IsValidUnit(bot) or not U.IsValidEnemy(target) or not U.IsRealHero(target) then
+        return empty
+    end
+
+    local bLoc = bot:GetLocation()
+    local tLoc = target:GetLocation()
+    local myHp = bot:GetHealth() or 600
+    local myHpPct = U.GetHealthPct(bot)
+    local atkRange = (bot.GetAttackRange and bot:GetAttackRange()) or 150
+    local window = 3.0
+
+    nearAllies  = nearAllies  or (bot.GetNearbyHeroes and bot:GetNearbyHeroes(1350, false, BOT_MODE_NONE)) or {}
+    nearEnemies = nearEnemies or (bot.GetNearbyHeroes and bot:GetNearbyHeroes(1350, true, BOT_MODE_NONE)) or {}
+    enemyCreeps = enemyCreeps or (bot.GetNearbyLaneCreeps and bot:GetNearbyLaneCreeps(1100, true)) or {}
+
+    -- 1. Outgoing 3.0s damage (bot + healthy nearby lane partner)
+    local myOutDmg = CM.EstimateUnitBurst(bot, target, window)
+    local allyFighters = 1
+    for i = 1, #nearAllies do
+        local a = nearAllies[i]
+        if a ~= bot and U.IsValidUnit(a) and U.IsRealHero(a)
+            and U.GetHealthPct(a) >= 0.35 and not U.IsHardDisabled(a)
+            and U.Dist2D(a:GetLocation(), tLoc) <= 850 then
+            myOutDmg = myOutDmg + CM.EstimateUnitBurst(a, target, window) * 0.72
+            allyFighters = allyFighters + 1
+        end
+    end
+
+    -- 2. Incoming 3.0s counter-trade damage (target + enemy lane partner + enemy creep aggro + enemy tower!)
+    local inDmg = 0
+    local enemyFighters = 0
+    for i = 1, #nearEnemies do
+        local e = nearEnemies[i]
+        if U.IsValidEnemy(e) and U.IsRealHero(e) and U.Dist2D(e:GetLocation(), bLoc) <= 1000 then
+            local eD = CM.EstimateUnitBurst(e, bot, window)
+            if U.IsHardDisabled(e) then
+                eD = eD * 0.45
+            end
+            if e == target then
+                inDmg = inDmg + eD
+            else
+                inDmg = inDmg + eD * 0.82
+            end
+            enemyFighters = enemyFighters + 1
+        end
+    end
+
+    -- Enemy lane creep aggro damage (500u aggro radius; ~50 actual dmg per creep over 3.0s!)
+    local eCreepsAggro = countCreepsNear(enemyCreeps, bLoc, 500)
+    -- Ranged heroes attacking from outside 500u of enemy creeps draw 0 creep aggro
+    if eCreepsAggro > 0 then
+        inDmg = inDmg + eCreepsAggro * 48
+    end
+
+    -- Enemy tower damage if standing or diving inside enemy tower range
+    local underEnemyT = isUnderEnemyTower(bot, bLoc) or isUnderEnemyTower(bot, tLoc)
+    if underEnemyT then
+        inDmg = inDmg + 310
+    end
+
+    -- 3. Effective HP & Time-To-Kill (TTK) race!
+    local surv = CM.EstimateEnemySurvivalHP(target, nearEnemies, window)
+    local enemyEhp = math.max(1, surv.ehp or (target:GetHealth() or 600))
+    local myEhp = math.max(1, myHp + ((bot.GetHealthRegen and bot:GetHealthRegen()) or 2.5) * window)
+
+    local myDps = math.max(1, myOutDmg / window)
+    local inDps = math.max(1, inDmg / window)
+    local myTTK = enemyEhp / myDps
+    local enemyTTK = myEhp / inDps
+    local tradeRatio = myOutDmg / math.max(1, inDmg)
+
+    -- 4. Pro 3-Way Lane Trade Verdict
+    -- A) COMMIT_KILL: We kill them cleanly BEFORE they kill us, and kill is completable quickly!
+    local safeTowerDive = (not underEnemyT) or (myTTK <= 1.7 and myHpPct >= 0.56)
+    local canFinishFast = (myOutDmg >= enemyEhp * 0.94) or (myTTK <= 3.6 and (target:GetHealth() or 999) <= myOutDmg * 1.15)
+    local winsKillRace  = (myTTK < enemyTTK * 0.80) and (enemyTTK >= 2.2 or myTTK <= 1.1)
+    if safeTowerDive and canFinishFast and winsKillRace and (myHpPct >= 0.28 or myTTK <= 1.0) then
+        return {
+            verdict = "COMMIT_KILL", shouldKill = true, winsTrade = true, losingTrade = false,
+            myOutDmg = myOutDmg, inDmg = inDmg, myTTK = myTTK, enemyTTK = enemyTTK,
+            tradeRatio = tradeRatio, creepAggro = eCreepsAggro,
+            reason = "ttk_win_finish_kill",
+        }
+    end
+
+    -- B) LOSING_TRADE: Taking more damage than we deal, outnumbered 1v2, in enemy creep wave, or dying first!
+    local isOutnumbered = (enemyFighters > allyFighters) and (myHpPct < 0.78 or tradeRatio < 1.10)
+    local maxAggro = (atkRange >= 420) and 2 or 1
+    if tradeRatio < 0.88 or (enemyTTK < myTTK * 0.95 and enemyTTK < 6.0)
+        or enemyTTK < 3.4 or eCreepsAggro > maxAggro or isOutnumbered then
+        return {
+            verdict = "LOSING_TRADE", shouldKill = false, winsTrade = false, losingTrade = true,
+            myOutDmg = myOutDmg, inDmg = inDmg, myTTK = myTTK, enemyTTK = enemyTTK,
+            tradeRatio = tradeRatio, creepAggro = eCreepsAggro,
+            reason = (eCreepsAggro > maxAggro) and "losing_trade_creep_aggro"
+                or (isOutnumbered and "losing_trade_outnumbered" or "losing_trade_negative_dps"),
+        }
+    end
+
+    -- C) WINNING_POKE: We out-trade safely without risking death -> land 1-2 hits & back to CS!
+    local minPokeRatio = (atkRange >= 420) and 0.90 or 1.02
+    if (not underEnemyT) and tradeRatio >= minPokeRatio and enemyTTK >= 4.5 and myHpPct >= 0.44 then
+        return {
+            verdict = "WINNING_POKE", shouldKill = false, winsTrade = true, losingTrade = false,
+            myOutDmg = myOutDmg, inDmg = inDmg, myTTK = myTTK, enemyTTK = enemyTTK,
+            tradeRatio = tradeRatio, creepAggro = eCreepsAggro,
+            reason = "winning_lane_poke",
+        }
+    end
+
+    return {
+        verdict = "NEUTRAL", shouldKill = false, winsTrade = false, losingTrade = false,
+        myOutDmg = myOutDmg, inDmg = inDmg, myTTK = myTTK, enemyTTK = enemyTTK,
+        tradeRatio = tradeRatio, creepAggro = eCreepsAggro,
+        reason = "even_trade_prefer_cs",
+    }
+end
+
+--------------------------------------------------------------------------------
 -- Public API: Evaluate Laning Action (Pure Decision -> Easy to Test & Execute)
 -- Returns: {
---   action = "shed_tower_aggro" | "fow_back_off" | "kill_commit" |
---            "last_hit" | "deny" | "creep_aggro_pull" | "harass" |
---            "stack_camp" | "none",
+--   action = "shed_tower_aggro" | "fow_back_off" | "losing_trade_back_off" |
+--            "kill_commit" | "last_hit" | "deny" | "creep_aggro_pull" |
+--            "harass" | "stack_camp" | "none",
 --   target = unit|nil,
 --   loc    = Vector|nil,
 --   reason = string,
@@ -167,31 +314,43 @@ function LB.EvaluateLaneAction(bot, isSupport)
         }
     end
 
-    -- 3. PRIORITY 3: Lethal Kill-Commit Check (Combat Math vs Wand/Faerie/Save Support!)
-    if myHpPct >= 0.36 and #nearEnemies >= 1 then
-        local bestKillTarget, bestCommit = nil, nil
+    -- 3. PRIORITY 3: TTK-Verified Kill Commit OR Immediate Losing-Trade Back-Off!
+    if #nearEnemies >= 1 then
+        local bestKillTarget, bestCommit, bestTrade = nil, nil, nil
+        local worstLosingThreat = nil
         for i = 1, #nearEnemies do
             local e = nearEnemies[i]
             if U.IsValidEnemy(e) and U.IsRealHero(e) and U.Dist2D(bLoc, e:GetLocation()) <= 1050 then
-                local commit = CM.EvaluateKillCommit(bot, e, nearAllies, nearEnemies, 2.8)
-                if commit.shouldCommit then
-                    local underT = isUnderEnemyTower(bot, e:GetLocation())
-                    -- Only dive enemy tower if kill is overwhelming (>=1.35x) and bot is healthy (>=60% HP)
-                    if (not underT) or (commit.killRatio >= 1.35 and myHpPct >= 0.60) then
-                        if (not bestCommit) or (commit.killRatio > bestCommit.killRatio) then
-                            bestKillTarget = e
-                            bestCommit = commit
-                        end
+                local trade = LB.EvaluateLaneTrade(bot, e, nearAllies, nearEnemies, enemyCreeps)
+                if trade.shouldKill then
+                    local commit = CM.EvaluateKillCommit(bot, e, nearAllies, nearEnemies, 3.0)
+                    if (not bestTrade) or (trade.myTTK < bestTrade.myTTK) then
+                        bestKillTarget = e
+                        bestCommit = commit
+                        bestTrade = trade
                     end
+                elseif trade.losingTrade and U.Dist2D(bLoc, e:GetLocation()) <= ((e.GetAttackRange and e:GetAttackRange()) or 300) + 180
+                    and (myHpPct < 0.58 or (bot.WasRecentlyDamagedByAnyHero and bot:WasRecentlyDamagedByAnyHero(1.8))) then
+                    worstLosingThreat = trade
                 end
             end
         end
-        if bestKillTarget and bestCommit then
+        if bestKillTarget and bestTrade then
             return {
                 action = "kill_commit",
                 target = bestKillTarget,
                 math   = bestCommit,
-                reason = bestCommit.reason,
+                trade  = bestTrade,
+                reason = bestTrade.reason,
+            }
+        end
+        -- Actively taking a losing trade in lane -> immediately step back behind creeps instead of dying!
+        if worstLosingThreat then
+            return {
+                action = "losing_trade_back_off",
+                loc    = U.PointTowards(bLoc, fountain, 420),
+                trade  = worstLosingThreat,
+                reason = worstLosingThreat.reason,
             }
         end
     end
@@ -340,14 +499,14 @@ function LB.EvaluateLaneAction(bot, isSupport)
         end
     end
 
-    -- 7. PRIORITY 7: Wave-Safe Harass & Cooldown-Window Punishing!
-    -- Only harass when NO CS is about to die, <= maxAggroCreeps will aggro us (or ranged out of 500u creep aggro),
+    -- 7. PRIORITY 7: Trade-Verified Wave-Safe Harass & Cooldown-Window Punishing!
+    -- Only harass when NO CS is about to die, LB.EvaluateLaneTrade confirms we WIN the trade
+    -- (not taking more damage than we deal, not outnumbered, not drawing heavy creep aggro!),
     -- we're NOT under enemy tower, and our HP is healthy!
-    -- Punishes enemies aggressively when their key stun/nuke/escape is on cooldown (enemy_intel)!
-    if (not soonCreepExists or isSupport) and myHpPct >= 0.45 and #nearEnemies >= 1 then
+    if (not soonCreepExists or isSupport) and myHpPct >= 0.44 and #nearEnemies >= 1 then
         local enemyCreepsAroundMe = countCreepsNear(enemyCreeps, bLoc, 500)
         local maxAggroCreeps = (atkRange >= 420) and 2 or 1
-        local bestPoke, bestPokeScore, bestPokeReason = nil, -9999, "wave_safe_harass_trade"
+        local bestPoke, bestPokeScore, bestPokeReason, bestPokeTrade = nil, -9999, "wave_safe_harass_trade", nil
         for i = 1, #nearEnemies do
             local e = nearEnemies[i]
             if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsInvulnerableOrProtected(e) then
@@ -355,18 +514,20 @@ function LB.EvaluateLaneAction(bot, isSupport)
                 local eProf = EI.GetEnemyProfile(e, team)
                 local cdPunish = eProf.known and (eProf.keySpellsDownCount >= 1) and (not eProf.hasDisableReady)
                 local maxRange = cdPunish and (atkRange + 240) or (atkRange + 160)
-                -- Safe to poke if <= maxAggroCreeps near us, OR we are a ranged hero harassing from outside 500u creep aggro!
                 local aggroSafe = (enemyCreepsAroundMe <= maxAggroCreeps) or (atkRange >= 480 and enemyCreepsAroundMe == 0)
                 if aggroSafe and dist <= maxRange then
                     local underT = isUnderEnemyTower(bot, bLoc) or isUnderEnemyTower(bot, e:GetLocation())
                     local riskyDisable = eProf.known and eProf.hasDisableReady and myHpPct < 0.56 and #nearAllies <= 1
-                    if (not underT) and (not riskyDisable) then
-                        local sc = 100 - U.GetHealthPct(e) * 60 - dist * 0.05
+                    local trade = LB.EvaluateLaneTrade(bot, e, nearAllies, nearEnemies, enemyCreeps)
+                    local tradeOk = (not trade.losingTrade) and (trade.winsTrade or cdPunish)
+                    if (not underT) and (not riskyDisable) and tradeOk then
+                        local sc = 100 - U.GetHealthPct(e) * 60 - dist * 0.05 + (trade.tradeRatio - 1.0) * 35
                         if cdPunish then sc = sc + 38 end
                         if isSupport then sc = sc + 15 end
                         if sc > bestPokeScore then
                             bestPokeScore = sc
                             bestPoke = e
+                            bestPokeTrade = trade
                             bestPokeReason = cdPunish and "punish_enemy_cooldown_window" or "wave_safe_harass_trade"
                         end
                     end
@@ -377,6 +538,7 @@ function LB.EvaluateLaneAction(bot, isSupport)
             return {
                 action = "harass",
                 target = bestPoke,
+                trade  = bestPokeTrade,
                 reason = bestPokeReason,
             }
         end
@@ -401,7 +563,7 @@ function LB.ShouldChaseKillOrReturnToFarm(bot, enemy)
     end
 
     local myHpPct = U.GetHealthPct(bot)
-    if myHpPct < 0.34 then
+    if myHpPct < 0.30 then
         return { shouldChase = false, desire = 0.0, reason = "low_hp_return_safe", killRatio = 0, missedCreeps = 0 }
     end
 
@@ -430,8 +592,9 @@ function LB.ShouldChaseKillOrReturnToFarm(bot, enemy)
         end
     end
 
-    -- Evaluate 3.0s kill math (accounts for enemy Wand/Faerie/save supports!)
+    -- Evaluate 3.0s kill math + exact TTK trade math!
     local commit = CM.EvaluateKillCommit(bot, enemy, nearAllies, nearEnemies, 3.0)
+    local trade  = LB.EvaluateLaneTrade(bot, enemy, nearAllies, nearEnemies, enemyCreeps)
     local killRatio = commit.killRatio or 0
 
     -- Check enemy tower safety
@@ -471,14 +634,23 @@ function LB.ShouldChaseKillOrReturnToFarm(bot, enemy)
         }
     end
 
+    -- Never chase into a losing TTK trade where they kill us first!
+    if trade.losingTrade and not trade.shouldKill then
+        return {
+            shouldChase  = false,
+            desire       = 0.0,
+            reason       = trade.reason,
+            killRatio    = killRatio,
+            missedCreeps = waitingCreeps,
+        }
+    end
+
     -- Final Kill-Completion vs Lane-Farm Decision:
-    -- If dying creeps are waiting, require strong lethal certainty (killRatio >= 1.12);
-    -- if no dying creeps are missed and we outnumber them, allow >= 1.00 commit!
-    local reqRatio = (dyingCreeps >= 1) and 1.12 or ((#nearAllies > #nearEnemies) and 0.98 or 1.05)
-    if commit.shouldCommit and killRatio >= reqRatio then
+    local reqRatio = (dyingCreeps >= 1) and 1.12 or ((#nearAllies > #nearEnemies) and 0.96 or 1.02)
+    if (commit.shouldCommit and killRatio >= reqRatio) or (trade.shouldKill and killRatio >= 0.92) then
         return {
             shouldChase  = true,
-            desire       = math.min(0.88, 0.78 + math.min(0.10, (killRatio - 1.0) * 0.25)),
+            desire       = math.min(0.90, 0.80 + math.min(0.10, (math.max(killRatio, 1.0) - 1.0) * 0.25)),
             reason       = "complete_lethal_lane_kill",
             killRatio    = killRatio,
             missedCreeps = dyingCreeps,
@@ -505,7 +677,7 @@ function LB.ExecuteLaneAction(bot, isSupport)
     if plan.action == "shed_tower_aggro" and U.IsValidUnit(plan.target) then
         bot:Action_AttackUnit(plan.target, true)
         return true, plan
-    elseif plan.action == "fow_back_off" and plan.loc then
+    elseif (plan.action == "fow_back_off" or plan.action == "losing_trade_back_off") and plan.loc then
         bot:Action_MoveToLocation(plan.loc)
         return true, plan
     elseif (plan.action == "kill_commit" or plan.action == "last_hit"

@@ -586,4 +586,235 @@ function AI.AdaptPurchaseList(bot, posRole, force)
     return nil
 end
 
+--------------------------------------------------------------------------------
+-- 5. Pro Lane Sustain Itemization (NOT Just Salves!)
+--    Mimics pro Dota 2 players in laning (0-11 min):
+--      1. Build-Path Sustain Acceleration: checks what the hero ALREADY plans
+--         to build in `purchaseListInReverseOrder` (using live recipe_verifier)
+--         and buys its sustain component EARLY (Ring of Health, Helm of Iron
+--         Will, Ring of Regen, Morbid Mask, Ring of Protection, Sobi Mask).
+--      2. Matchup Lane Mitigation (auto-sold later when slots fill!):
+--         - Vs Spell Spam in lane -> Magic Stick (200g) & Infused Raindrop (225g @ 3m+)
+--         - Vs Physical Harass    -> Ring of Protection (+2 armor, 175g)
+--         - Persistent Chip       -> Ring of Regen (175g) on Pos 3/4/5
+--      3. Smart Consumables (fallback, NOT Salve spam):
+--         - Tango (90g) for chip harass (<74% HP)
+--         - Healing Salve (110g) ONLY for emergency low HP (<38% HP)
+--         - Clarity (50g) for low mana (<28% MP)
+--
+-- Returns: nil OR { item = string, reason = string, isBuildPath = bool, isSecret = bool }
+--------------------------------------------------------------------------------
+local SPELL_SPAM_LANERS = setOf({
+    "npc_dota_hero_bristleback", "npc_dota_hero_batrider", "npc_dota_hero_zuus",
+    "npc_dota_hero_skywrath_mage", "npc_dota_hero_phantom_assassin", "npc_dota_hero_lina",
+    "npc_dota_hero_shredder", "npc_dota_hero_leshrac", "npc_dota_hero_undying",
+    "npc_dota_hero_venomancer", "npc_dota_hero_pugna", "npc_dota_hero_warlock",
+    "npc_dota_hero_necrolyte", "npc_dota_hero_shadow_demon", "npc_dota_hero_silencer",
+    "npc_dota_hero_bex",
+})
+
+local PHYSICAL_HARASS_LANERS = setOf({
+    "npc_dota_hero_drow_ranger", "npc_dota_hero_sniper", "npc_dota_hero_templar_assassin",
+    "npc_dota_hero_weaver", "npc_dota_hero_clinkz", "npc_dota_hero_windrunner",
+    "npc_dota_hero_huskar", "npc_dota_hero_viper", "npc_dota_hero_ursa",
+    "npc_dota_hero_monkey_king", "npc_dota_hero_furion", "npc_dota_hero_slardar",
+    "npc_dota_hero_vengefulspirit", "npc_dota_hero_hoodwink", "npc_dota_hero_snapfire",
+    "npc_dota_hero_muerta", "npc_dota_hero_razor", "npc_dota_hero_marci",
+    "npc_dota_hero_dawnbreaker", "npc_dota_hero_phantom_assassin",
+})
+
+-- Ordered by lane sustain impact when already present in the hero's upcoming build
+local BUILD_PATH_SUSTAIN_PARTS = {
+    { item = "item_ring_of_health",     kind = "hp",    maxHpPct = 0.78, secret = true  },
+    { item = "item_helm_of_iron_will",  kind = "hp",    maxHpPct = 0.80, secret = false },
+    { item = "item_ring_of_regen",      kind = "hp",    maxHpPct = 0.80, secret = false },
+    { item = "item_lifesteal",          kind = "hp",    maxHpPct = 0.76, secret = false },
+    { item = "item_ring_of_protection", kind = "armor", maxHpPct = 0.84, secret = false },
+    { item = "item_sobi_mask",          kind = "mp",    maxMpPct = 0.45, secret = false },
+    { item = "item_ring_of_basilius",   kind = "mp",    maxMpPct = 0.45, secret = false },
+}
+
+local function safeCost(itemName)
+    if GetItemCost then
+        local ok, c = pcall(GetItemCost, itemName)
+        if ok and type(c) == "number" and c > 0 then return c end
+    end
+    local fallback = {
+        item_ring_of_health = 700, item_helm_of_iron_will = 975,
+        item_ring_of_regen = 175, item_lifesteal = 900,
+        item_ring_of_protection = 175, item_sobi_mask = 175,
+        item_ring_of_basilius = 425, item_magic_stick = 200,
+        item_infused_raindrop = 225, item_tango = 90,
+        item_flask = 110, item_clarity = 50,
+    }
+    return fallback[itemName] or 200
+end
+
+local function ownsAnySlot(bot, itemName)
+    if not bot or not bot.GetItemInSlot then return false end
+    for slot = 0, 14 do
+        local it = bot:GetItemInSlot(slot)
+        if it ~= nil and it.GetName and it:GetName() == itemName then
+            return true
+        end
+    end
+    return false
+end
+
+local function collectUpcomingBasicComponents(bot, staticItemTable)
+    local needed = {}
+    local rev = bot and bot.purchaseListInReverseOrder or nil
+    if not rev or #rev == 0 then return needed end
+
+    local okRV, RV = pcall(require, GetScriptDirectory() .. "/ImmortalAI/recipe_verifier")
+    -- Scan next 5 upcoming items (from top of reverse list downward)
+    local startIdx = #rev
+    local endIdx = math.max(1, #rev - 4)
+    for i = startIdx, endIdx, -1 do
+        local target = rev[i]
+        if target then
+            needed[target] = true
+            if okRV and RV and RV.ExpandFullBasicRecipe then
+                local leaves = RV.ExpandFullBasicRecipe(target, staticItemTable)
+                for j = 1, #leaves do
+                    needed[leaves[j]] = true
+                end
+            end
+        end
+    end
+    return needed
+end
+
+function AI.EvaluateProLaneSustain(bot, posRole, staticItemTable)
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return nil end
+
+    local now = getNow()
+    local hpPct = U.GetHealthPct(bot)
+    local mpPct = U.GetManaPct(bot)
+    local gold = (bot.GetGold and bot:GetGold()) or 0
+    local hpRegen = (bot.GetHealthRegen and bot:GetHealthRegen()) or 2.5
+
+    local hasBottleCharges = false
+    if ownsAnySlot(bot, "item_bottle") and bot.FindItemSlot then
+        local sl = bot:FindItemSlot("item_bottle")
+        if sl and sl >= 0 then
+            local bIt = bot:GetItemInSlot(sl)
+            if bIt and bIt.GetCurrentCharges and (bIt:GetCurrentCharges() or 0) > 0 then
+                hasBottleCharges = true
+            end
+        end
+    end
+
+    -- Detect nearby lane enemy archetypes (1600u visible lane opponents)
+    local nearEnemies = (bot.GetNearbyHeroes and bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)) or {}
+    local hasSpellSpammer, hasPhysHarasser = false, false
+    for i = 1, #nearEnemies do
+        local e = nearEnemies[i]
+        if U.IsValidEnemy(e) and U.IsRealHero(e) then
+            local en = e:GetUnitName() or ""
+            if SPELL_SPAM_LANERS[en] then hasSpellSpammer = true end
+            if PHYSICAL_HARASS_LANERS[en] then hasPhysHarasser = true end
+        end
+    end
+
+    -- 1. PRO BUILD-PATH SUSTAIN ACCELERATION (Zero wasted gold — buys sustain part from our own future build!)
+    local upcomingParts = collectUpcomingBasicComponents(bot, staticItemTable)
+    for i = 1, #BUILD_PATH_SUSTAIN_PARTS do
+        local spec = BUILD_PATH_SUSTAIN_PARTS[i]
+        if upcomingParts[spec.item] and not ownsAnySlot(bot, spec.item) then
+            local wantIt = false
+            if spec.kind == "hp" and hpPct < spec.maxHpPct and hpRegen <= 11 then
+                wantIt = true
+            elseif spec.kind == "armor" and (hasPhysHarasser or hpPct < 0.72) then
+                wantIt = true
+            elseif spec.kind == "mp" and mpPct < spec.maxMpPct then
+                wantIt = true
+            end
+            local c = safeCost(spec.item)
+            if wantIt and gold >= c then
+                local isSec = spec.secret
+                if IsItemPurchasedFromSecretShop then
+                    local okS, sRes = pcall(IsItemPurchasedFromSecretShop, spec.item)
+                    if okS and type(sRes) == "boolean" then isSec = sRes end
+                end
+                return {
+                    item = spec.item,
+                    reason = "build_path_sustain_" .. spec.item,
+                    isBuildPath = true,
+                    isSecret = isSec,
+                }
+            end
+        end
+    end
+
+    -- 2. MATCHUP-DRIVEN PRO LANE MITIGATION (Sellable later when slots fill!)
+    -- 2a. Magic Stick vs spell spammers in lane (200g -> huge burst HP/MP!)
+    if hasSpellSpammer and not ownsAnySlot(bot, "item_magic_stick") and not ownsAnySlot(bot, "item_magic_wand") then
+        local c = safeCost("item_magic_stick")
+        if gold >= c and hpPct < 0.85 then
+            return { item = "item_magic_stick", reason = "lane_counter_spell_spam_stick", isBuildPath = false, isSecret = false }
+        end
+    end
+
+    -- 2b. Infused Raindrop at 3:00+ vs spell harass / burst nukers (225g)
+    if hasSpellSpammer and now >= 180 and now <= 10 * 60 and not ownsAnySlot(bot, "item_infused_raindrop") then
+        local stockOk = true
+        if GetItemStockCount then
+            local okSt, cnt = pcall(GetItemStockCount, "item_infused_raindrop")
+            if okSt and type(cnt) == "number" and cnt <= 0 then stockOk = false end
+        end
+        if stockOk and gold >= safeCost("item_infused_raindrop") and hpPct < 0.80 then
+            return { item = "item_infused_raindrop", reason = "lane_counter_magic_raindrop", isBuildPath = false, isSecret = false }
+        end
+    end
+
+    -- 2c. Ring of Protection (+2 Armor, 175g) vs physical/right-click lane harass (auto-sold later if not upgraded!)
+    if hasPhysHarasser and now <= 9 * 60
+        and not ownsAnySlot(bot, "item_ring_of_protection")
+        and not ownsAnySlot(bot, "item_buckler")
+        and not ownsAnySlot(bot, "item_vladmir")
+        and not ownsAnySlot(bot, "item_soul_ring")
+        and hpPct < 0.82 and gold >= safeCost("item_ring_of_protection") then
+        return { item = "item_ring_of_protection", reason = "lane_counter_physical_armor", isBuildPath = false, isSecret = false }
+    end
+
+    -- 2d. Ring of Regen (175g) on Pos 3/4/5 taking steady lane harass without regen item yet
+    local hasRegenItem = ownsAnySlot(bot, "item_ring_of_regen") or ownsAnySlot(bot, "item_ring_of_health")
+        or ownsAnySlot(bot, "item_headdress") or ownsAnySlot(bot, "item_helm_of_iron_will")
+        or ownsAnySlot(bot, "item_tranquil_boots") or hasBottleCharges
+    if (posRole == 3 or posRole == 4 or posRole == 5) and now >= 90 and now <= 8 * 60
+        and (not hasRegenItem) and hpPct < 0.68 and hpRegen <= 7.5 and gold >= safeCost("item_ring_of_regen") then
+        return { item = "item_ring_of_regen", reason = "lane_sustained_hp_regen", isBuildPath = false, isSecret = false }
+    end
+
+    -- 3. SMART CONSUMABLE FALLBACK (Tangos for chip; Salve ONLY for emergency <38% HP!)
+    if hasBottleCharges then return nil end
+
+    local hasFlask = ownsAnySlot(bot, "item_flask")
+    local hasTango = ownsAnySlot(bot, "item_tango")
+    local hasClarity = ownsAnySlot(bot, "item_clarity")
+
+    -- Emergency Salve ONLY when critically low (<38% HP) so bot doesn't waste 110g repeatedly on mild chip!
+    if hpPct < 0.38 and not hasFlask and hpRegen <= 12 and gold >= safeCost("item_flask") then
+        return { item = "item_flask", reason = "emergency_low_hp_salve", isBuildPath = false, isSecret = false }
+    end
+
+    -- Gold-efficient Tango top-up for chip harass (<74% HP)
+    if now < 9 * 60 and hpPct < 0.74 and not hasTango and not hasFlask
+        and not (bot.HasModifier and bot:HasModifier("modifier_tango_heal"))
+        and hpRegen <= 9.5 and gold >= safeCost("item_tango") then
+        return { item = "item_tango", reason = "lane_chip_tango_sustain", isBuildPath = false, isSecret = false }
+    end
+
+    -- Clarity mana sustain when <28% MP
+    if now < 10 * 60 and mpPct < 0.28 and not hasClarity
+        and not (bot.HasModifier and bot:HasModifier("modifier_clarity_potion"))
+        and ((bot.GetMaxMana and bot:GetMaxMana()) or 300) >= 250
+        and gold >= safeCost("item_clarity") then
+        return { item = "item_clarity", reason = "lane_mana_clarity_sustain", isBuildPath = false, isSecret = false }
+    end
+
+    return nil
+end
+
 return AI

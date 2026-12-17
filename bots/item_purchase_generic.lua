@@ -797,8 +797,11 @@ function ItemPurchaseThink()
 		end
 	end
 
-	-- ImmortalAI Reliable Lane Sustain (Salves, Tangos & Clarities — fixes OHA's broken GetItemStockCount('item_flask') > 1 bug!)
-	if (J.IsInLaningPhase() or (DotaTime() < 12 * 60 and botLevel <= 8))
+	-- ImmortalAI Pro Lane Sustain Itemization:
+	-- 1) Build-path sustain parts early (Ring of Health, Helm of Iron Will, Ring of Regen, Lifesteal, Ring of Protection, Sobi Mask)
+	-- 2) Matchup lane mitigation (Ring of Protection vs physical, Magic Stick + Raindrop vs spell spam — auto-sold later when slots fill!)
+	-- 3) Gold-efficient Tangos for chip harass & Salves ONLY for emergency <38% HP!
+	if (J.IsInLaningPhase() or (DotaTime() < 11 * 60 and botLevel <= 8))
 		and bot:IsAlive()
 		and botDistanceFromFountain > 1800
 		and not bot:HasModifier('modifier_elixer_healing')
@@ -807,37 +810,27 @@ function ItemPurchaseThink()
 		and not bot:HasModifier('modifier_fountain_aura_buff')
 		and not bot:HasModifier('modifier_juggernaut_healing_ward_heal')
 		and not bot:HasModifier('modifier_warlock_shadow_word')
-		and (bot._lastLaneRegenBuyAt == nil or (DotaTime() - bot._lastLaneRegenBuyAt) >= 16.0)
+		and (bot._lastLaneRegenBuyAt == nil or (DotaTime() - bot._lastLaneRegenBuyAt) >= 18.0)
 	then
-		local hasFlask = _countOwnedEverywhere(bot, 'item_flask') > 0
-		local hasTango = _countOwnedEverywhere(bot, 'item_tango') > 0
-		local hasClarity = _countOwnedEverywhere(bot, 'item_clarity') > 0
-		local hasBottleCharges = J.HasItem(bot, 'item_bottle') and Item.GetItemCharges(bot, 'item_bottle') > 0
 		local hasSlot = Item.GetEmptyInventoryAmount(bot) >= 1 or Item.GetEmptyBackpackAmount(bot) >= 1
-
-		if hasSlot and not hasBottleCharges then
-			-- 1. Urgent Healing Salve when < 55% HP so bot sustains in lane instead of TPing to fountain!
-			if J.GetHP(bot) < 0.55 and not hasFlask and bot:GetHealthRegen() <= 14
-				and botGold >= GetItemCost('item_flask')
-			then
-				bot:ActionImmediate_PurchaseItem('item_flask')
-				bot._lastLaneRegenBuyAt = DotaTime()
-			-- 2. Tango top-up when < 72% HP and out of Tangos/Salves in early lane
-			elseif DotaTime() < 9 * 60 and J.GetHP(bot) < 0.72 and not hasTango and not hasFlask
-				and not bot:HasModifier('modifier_tango_heal')
-				and bot:GetHealthRegen() <= 10
-				and botGold >= GetItemCost('item_tango')
-			then
-				bot:ActionImmediate_PurchaseItem('item_tango')
-				bot._lastLaneRegenBuyAt = DotaTime()
-			-- 3. Clarity mana sustain when < 30% MP in lane
-			elseif DotaTime() < 10 * 60 and J.GetMP(bot) < 0.30 and not hasClarity
-				and not bot:HasModifier('modifier_clarity_potion')
-				and bot:GetMaxMana() >= 250
-				and botGold >= GetItemCost('item_clarity')
-			then
-				bot:ActionImmediate_PurchaseItem('item_clarity')
-				bot._lastLaneRegenBuyAt = DotaTime()
+		if hasSlot and ImmortalItems and ImmortalItems.EvaluateProLaneSustain then
+			local okLS, sustainPick = pcall(ImmortalItems.EvaluateProLaneSustain, bot, J.GetPosition(bot), Item)
+			if okLS and sustainPick and sustainPick.item then
+				if sustainPick.isSecret and bot:DistanceFromSecretShop() > 0 then
+					-- Queue Secret Shop sustain component (e.g. Ring of Health) on top of active list so courier fetches it!
+					local alreadyTop = bot.currBuyingBasicItem == sustainPick.item
+						or (bot.currBuyingBasicItemList and bot.currBuyingBasicItemList[#bot.currBuyingBasicItemList] == sustainPick.item)
+					if not alreadyTop and bot.currBuyingBasicItemList then
+						bot.currBuyingBasicItemList[#bot.currBuyingBasicItemList + 1] = sustainPick.item
+						bot.currBuyingBasicItem = sustainPick.item
+						bot._lastLaneRegenBuyAt = DotaTime()
+					end
+				else
+					local res = bot:ActionImmediate_PurchaseItem(sustainPick.item)
+					if res == PURCHASE_ITEM_SUCCESS then
+						bot._lastLaneRegenBuyAt = DotaTime()
+					end
+				end
 			end
 		end
 	end
@@ -1101,6 +1094,30 @@ function ItemPurchaseThink()
 		SetPairedItems(Item.sSellList)
 		-- specific list
 		SetPairedItems(sItemSellList)
+
+		-- Pro mid-game slot cleanup: sell temporary lane mitigation items (Ring of Protection / Ring of Regen / Raindrop)
+		-- once slots fill past 16:00, ONLY if they are not required by any remaining queued item!
+		if currentTime > 16 * 60 then
+			local tempLaneItems = { "item_ring_of_protection", "item_ring_of_regen", "item_infused_raindrop" }
+			for _, tmpName in ipairs(tempLaneItems) do
+				local tSlot = bot:FindItemSlot(tmpName)
+				if tSlot >= 0 and tSlot <= 8 then
+					local stillNeededForBuild = false
+					if RecipeVerifier and RecipeVerifier.ExpandFullBasicRecipe and bot.purchaseListInReverseOrder then
+						for qi = #bot.purchaseListInReverseOrder, math.max(1, #bot.purchaseListInReverseOrder - 3), -1 do
+							local leaves = RecipeVerifier.ExpandFullBasicRecipe(bot.purchaseListInReverseOrder[qi], Item)
+							for li = 1, #leaves do
+								if leaves[li] == tmpName then stillNeededForBuild = true; break end
+							end
+							if stillNeededForBuild then break end
+						end
+					end
+					if not stillNeededForBuild then
+						bot:ActionImmediate_SellItem(bot:GetItemInSlot(tSlot))
+					end
+				end
+			end
+		end
 
 		if botWorth > 23000 then
 			if Item.HasItem( bot, "item_hand_of_midas" ) then

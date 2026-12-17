@@ -398,6 +398,18 @@ function TD.EvaluateDefense(bot, lane, baseDesire, posRole)
 
     -- 3a. Enemy HEROES threatening Tier 1 or Tier 2
     if eNear >= 1 then
+        -- PRO LANING XP DISCIPLINE (<7:30): Do NOT pull other lanes to a Tier 1 tower just because
+        -- 1-2 normal enemy laners are farming lane creeps near the wave! Only trigger cross-lane T1
+        -- defense before 7:30 if 3+ enemies are diving/pushing OR the tower is actively taking hero damage!
+        local dotaNow = (DotaTime and DotaTime()) or 0
+        if tier == 1 and dotaNow < 7.5 * 60 and distToStruct > 1650 then
+            local towerDamaged = struct.TimeSinceDamagedByAnyHero and (struct:TimeSinceDamagedByAnyHero() < 4.0) or false
+            local realEarlySiege = (eNear >= 3) or (towerDamaged and structHpPct < 0.85) or (structHpPct < 0.68)
+            if not realEarlySiege then
+                return baseDesire or 0, nil
+            end
+        end
+
         -- Pro "Trade Don't Feed" rule: if 3+ enemies commit to an outer T1 and our alive team CANNOT
         -- assemble enough defenders (`totalResponders < eNear - 1`), abandon and trade opposite objectives!
         if tier == 1 and eNear >= 3 and squad.totalResponders < (eNear - 1) and (lane ~= LANE_MID or structHpPct < 0.28) then

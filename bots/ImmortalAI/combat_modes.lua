@@ -226,6 +226,22 @@ end
 
 -- Simple, clean Gold/XP expected value check for engaging a hero target:
 -- Hero kill swing ≈ 300-600g + XP + enemy downtime (~1.5 waves denied), vs death risk.
+local function isNearAlliedTowerOrBase(bot, radius)
+    if not U.IsValidUnit(bot) then return false end
+    local team = bot:GetTeam()
+    local bLoc = bot:GetLocation()
+    if U.Dist2D(bLoc, U.GetTeamFountain(team)) <= 4200 then
+        return true
+    end
+    local myTowers = bot.GetNearbyTowers and (bot:GetNearbyTowers(radius or 1150, false) or {}) or {}
+    for i = 1, #myTowers do
+        if U.IsValidUnit(myTowers[i]) then
+            return true
+        end
+    end
+    return false
+end
+
 local function isWinnableEngagement(bot, target, nearAllies, nearEnemies, isLaning)
     if not U.IsValidEnemy(target) or not U.IsRealHero(target) then return false, 0, "invalid" end
     if U.IsInvulnerableOrProtected(target) then return false, 0, "protected" end
@@ -261,20 +277,50 @@ local function isWinnableEngagement(bot, target, nearAllies, nearEnemies, isLani
         end
     end
 
-    -- During early laning (0-8 min), don't abandon creep waves for low-chance 1v1 chases!
-    if isLaning and eCnt == 1 and aCnt <= 1 and tHp > 0.42 and dist > (bot:GetAttackRange() or 150) + 220 then
-        return false, 0, "laning_keep_farming"
+    -- Compute real kill-commit math (damage vs enemy HP/heals) & lane trade/TTK math!
+    local commit = CM.EvaluateKillCommit(bot, target, nearAllies, nearEnemies, 3.6)
+    local okLB, LB = pcall(require, GetScriptDirectory() .. "/ImmortalAI/laning_brain")
+    local trade = (okLB and LB and LB.EvaluateLaneTrade)
+        and LB.EvaluateLaneTrade(bot, target, nearAllies, nearEnemies) or nil
+
+    -- PRO LANING DISCIPLINE: During laning phase (0-8 min), NEVER override laning CS/XP for
+    -- routine 1v1 or 2v2 lane standoffs or losing trades! Only hard-commit ATTACK in lane when:
+    --   (1) TTK trade math says COMMIT_KILL (we kill them cleanly before they kill us!), OR
+    --   (2) Guaranteed lethal finish & not a losing suicide trade, OR
+    --   (3) Strict numbers advantage (2v1 / 3v2 gank/dive punish) with non-losing trade!
+    if isLaning then
+        local laneKillOk = (trade and trade.shouldKill)
+            or (commit.isLethal and (not trade or not trade.losingTrade))
+        local laneNumbersPunish = (aCnt >= eCnt + 1) and (not trade or not trade.losingTrade) and myHp >= 0.42
+        if not (laneKillOk or laneNumbersPunish) then
+            return false, 0, (trade and trade.losingTrade) and "laning_losing_trade_abort" or "laning_keep_farming"
+        end
     end
 
-    -- Compute real kill-commit math (damage vs enemy HP/heals)
-    local commit = CM.EvaluateKillCommit(bot, target, nearAllies, nearEnemies, 4.0)
+    -- PRO PLAY-FROM-BEHIND PROTOCOL: When team is BEHIND or DEFEND_BASE, DO NOT take fair
+    -- even-numbers (2v2 / 3v3 / 5v5) fights in the open map! Only fight when:
+    --   (1) Under allied tower / high-ground defense aura, OR
+    --   (2) Strict numbers advantage (aCnt >= eCnt + 1 — punishing isolated split-pushers!), OR
+    --   (3) Fast guaranteed lethal finish (commit.isLethal and winning TTK trade)!
+    local st = MS.GetState(team)
+    local isBehind = (st.posture == "BEHIND" or st.posture == "DEFEND_BASE")
+    if isBehind and (not isLaning) then
+        local underHomeDef = isNearAlliedTowerOrBase(bot, 1150)
+        local fastSafePick = commit.isLethal and (not trade or not trade.losingTrade) and myHp >= 0.40
+        local strictManAdv = (aCnt >= eCnt + 1)
+        if not (underHomeDef or strictManAdv or fastSafePick) then
+            return false, 0, "behind_dodge_open_even_fight"
+        end
+    end
+
     local killScore = (commit.killRatio or 0.5) * 60 + (1.0 - tHp) * 45 + (aCnt - eCnt) * 20
-    if commit.isLethal then killScore = killScore + 35 end
+    if commit.isLethal or (trade and trade.shouldKill) then killScore = killScore + 35 end
     if U.IsDisabled(target) then killScore = killScore + 25 end
 
     -- Commit if: numbers even/advantage OR lethal kill OR multi-hero teamfight (aCnt >= 2)
-    if aCnt >= eCnt or commit.isLethal or (aCnt >= 2 and eCnt >= 2 and myHp >= CMM.RETREAT_HP_THRESHOLD) then
-        return true, killScore, commit.isLethal and "lethal_kill" or "favorable_fight"
+    if aCnt >= eCnt or commit.isLethal or (trade and trade.shouldKill)
+        or (aCnt >= 2 and eCnt >= 2 and myHp >= CMM.RETREAT_HP_THRESHOLD) then
+        return true, killScore, (commit.isLethal or (trade and trade.shouldKill)) and "lethal_kill" or "favorable_fight"
     end
     return false, killScore, "unfavorable_numbers"
 end
@@ -354,8 +400,13 @@ function CMM.EvaluateAttackOrTeamfight(bot, isLaning, posRole)
 
     -- B. TEAMFIGHT REINFORCEMENT: An active teamfight is happening within 2400u!
     --    Walk straight in to join teammates instead of farming a camp 1800u away while allies die 3v5!
+    --    (When BEHIND, only reinforce if we will outnumber or are defending home structures!)
     local rally = teamFightRally[team]
-    if (not isLaning) and rally and now <= rally.expires and myHp >= 0.40 then
+    local stB = MS.GetState(team)
+    local allowReinforce = (stB.posture ~= "BEHIND" and stB.posture ~= "DEFEND_BASE")
+        or isNearAlliedTowerOrBase(bot, 1400)
+        or (rally and ((rally.allies or 1) + 1 >= (rally.enemies or 2) + 1))
+    if (not isLaning) and allowReinforce and rally and now <= rally.expires and myHp >= 0.40 then
         local rLoc = (U.IsValidEnemy(rally.target) and rally.target:GetLocation()) or rally.loc
         if rLoc then
             local distR = U.Dist2D(bLoc, rLoc)
@@ -377,7 +428,8 @@ function CMM.EvaluateAttackOrTeamfight(bot, isLaning, posRole)
         end
     end
 
-    -- C. ALLY UNDER ATTACK NEARBY (within 2200u): Collapse to turn a gank into a kill!
+    -- C. ALLY UNDER ATTACK NEARBY (within 2200u post-lane, 1050u in lane): Collapse to save/turn ganks!
+    --    During laning, NEVER all-in on a 1-poke harass trade — only collapse if ally is <55% HP or dove 2v1!
     if myHp >= 0.45 and GetUnitList and UNIT_LIST_ALLIED_HEROES and UNIT_LIST_ENEMY_HEROES then
         local allAllies  = U.GetCachedUnitList(UNIT_LIST_ALLIED_HEROES)
         local allEnemies = U.GetCachedUnitList(UNIT_LIST_ENEMY_HEROES)
@@ -386,8 +438,7 @@ function CMM.EvaluateAttackOrTeamfight(bot, isLaning, posRole)
                 local a = allAllies[i]
                 if a ~= bot and U.IsValidUnit(a) and U.IsRealHero(a) and a:GetTeam() == team then
                     local distA = U.Dist2D(bLoc, a:GetLocation())
-                    if distA <= (isLaning and 1350 or 2300) then
-                        -- Check if an enemy hero is attacking or right next to this ally!
+                    if distA <= (isLaning and 1050 or 2300) then
                         local closestAttacker, bestD = nil, 950
                         local eAroundAlly = 0
                         for j = 1, #allEnemies do
@@ -400,8 +451,13 @@ function CMM.EvaluateAttackOrTeamfight(bot, isLaning, posRole)
                                 end
                             end
                         end
+                        local allyActuallyInDanger = isLaning
+                            and (U.GetHealthPct(a) < 0.52 and eAroundAlly >= 1 and (a.WasRecentlyDamagedByAnyHero and a:WasRecentlyDamagedByAnyHero(2.0)))
+                            or ((not isLaning) and (U.GetHealthPct(a) < 0.78 or (a.WasRecentlyDamagedByAnyHero and a:WasRecentlyDamagedByAnyHero(2.5))))
+                        local behindSafeHelp = (stB.posture ~= "BEHIND" and stB.posture ~= "DEFEND_BASE")
+                            or (2 >= eAroundAlly + 1) or isNearAlliedTowerOrBase(a, 1150)
                         if closestAttacker and eAroundAlly >= 1 and eAroundAlly <= 3
-                            and (U.GetHealthPct(a) < 0.78 or (a.WasRecentlyDamagedByAnyHero and a:WasRecentlyDamagedByAnyHero(2.5))) then
+                            and allyActuallyInDanger and behindSafeHelp then
                             local desire = (eAroundAlly >= 2) and 0.90 or 0.87
                             local plan = {
                                 mode      = (eAroundAlly >= 2) and "teamfight" or "attack",
@@ -478,8 +534,10 @@ end
 
 --------------------------------------------------------------------------------
 -- 2. DEDICATED GANK MODE (wired into mode_roam_generic.lua -> BOT_MODE_ROAM)
---    ZERO aimless wandering! ONLY triggers when a concrete, visible, isolated
---    enemy within 3000u offers a high-probability kill (Gold/XP swing > farming)!
+--    ZERO aimless wandering & ZERO premature early rotations!
+--      * Cores (Pos 2/3) stay in lane for XP until 7:30 AND Level 6+ (unless Smoked/Power Rune!)
+--      * Pos 4 holds lane until 6:00 unless Power Rune/Smoke
+--      * When BEHIND, refuses non-Smoke solo hunting unless strict +2 numbers ambush!
 --
 --    Returns: { active = bool, desire = number, target = unit, moveLoc = Vector, reason = string }
 --------------------------------------------------------------------------------
@@ -488,13 +546,17 @@ function CMM.EvaluateGank(bot, posRole)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return none end
 
     local now = getNow()
-    if now < 360 then return none end -- Don't abandon early lanes before 6:00!
-
-    -- Pos 1 stays focused on Gold/XP farming unless Smoked or Power-Runed; Pos 2/3/4 are gankers!
+    local lvl = (bot.GetLevel and bot:GetLevel()) or 1
     local isSmoked = bot:HasModifier("modifier_smoke_of_deceit")
     local hasPowerRune = bot:HasModifier("modifier_rune_haste")
         or bot:HasModifier("modifier_rune_doubledamage")
         or bot:HasModifier("modifier_rune_invis")
+
+    -- PRO LANE XP DISCIPLINE: Never rotate out of lane prematurely!
+    if now < 360 then return none end -- Nobody roams before 6:00!
+    if (posRole == 2 or posRole == 3) and (now < 450 or lvl < 6) and not (isSmoked or hasPowerRune) then
+        return none -- Cores stay in lane for Level 6 / 7:30 XP timing!
+    end
     if posRole == 1 and not (isSmoked or hasPowerRune) then return none end
     if posRole == 5 and not isSmoked then return none end
 
@@ -507,6 +569,7 @@ function CMM.EvaluateGank(bot, posRole)
     local team = bot:GetTeam()
     local st = MS.GetState(team)
     if st.posture == "DEFEND_BASE" and (st.enemiesAtBase or 0) >= 1 then return none end
+    local isBehind = (st.posture == "BEHIND" or st.posture == "DEFEND_BASE")
 
     local bLoc = bot:GetLocation()
     local enemyTeam = (team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT
@@ -540,11 +603,13 @@ function CMM.EvaluateGank(bot, posRole)
                     end
                 end
 
-                -- Only gank when we will outnumber the target (1 + aNear > 1 + eNear, or isolated low-HP target!)
                 local tHp = U.GetHealthPct(e)
-                local outnumberedWin = (1 + aNear) >= (1 + eNear + 1)
-                local soloKillable   = (eNear == 0 and (tHp < 0.60 or isSmoked or hasPowerRune))
-                if outnumberedWin or soloKillable then
+                local reqLead = isBehind and 2 or 1
+                local outnumberedWin = (1 + aNear) >= (1 + eNear + reqLead)
+                local soloKillable   = (not isBehind) and (eNear == 0 and (tHp < 0.56 or isSmoked or hasPowerRune))
+                -- Before 8:00, Pos 4 only leaves lane for a clear kill (<58% HP or Smoke/Power Rune)
+                local earlyGateOk = (now >= 480) or isSmoked or hasPowerRune or (tHp < 0.58)
+                if earlyGateOk and (outnumberedWin or soloKillable) then
                     local score = 60 + (1.0 - tHp) * 55 + aNear * 25 - eNear * 35 - (dist / 55.0)
                     if isSmoked then score = score + 22 end
                     if hasPowerRune then score = score + 18 end

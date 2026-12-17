@@ -3180,6 +3180,222 @@ assertTrue(forbiddenCalls == 0,
     "Zero teammate-only C++ calls on live Dota 2 enemy Lua table proxies (Warlock GetCooldown/IsCooldownReady/GetCooldownTimeRemaining/TimeSinceDamaged)")
 end)()
 
+--------------------------------------------------------------------------------
+-- 33. Pro Laning Trade/TTK Math, Zero Early Rotations, Play-From-Behind & Pro Lane Sustain
+--------------------------------------------------------------------------------
+section("33. Pro Laning Trade/TTK, Zero Early Rotations, Play-From-Behind & Lane Sustain")
+;(function()
+local LB  = require(GetScriptDirectory() .. "/ImmortalAI/laning_brain")
+local CMM = require(GetScriptDirectory() .. "/ImmortalAI/combat_modes")
+local TD  = require(GetScriptDirectory() .. "/ImmortalAI/tower_defense")
+local MS  = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+local AI  = require(GetScriptDirectory() .. "/ImmortalAI/adaptive_items")
+local RV  = require(GetScriptDirectory() .. "/ImmortalAI/recipe_verifier")
+local H   = require(GetScriptDirectory() .. "/ImmortalAI/helpers")
+LB.ResetForTest(); CMM.ResetForTest(); MS.ResetForTest(); AI.ResetForTest(); H.ResetCacheForTest()
+
+-- 1. Pro Lane Trade & TTK Math: COMMIT_KILL vs LOSING_TRADE vs WINNING_POKE
+Mock.world.gameTime = 240; Mock.world.dotaTime = 240 -- 4:00 laning
+local nukeQ = Mock.NewAbility({ name = "lina_dragon_slave", level = 2, damage = 170, castRange = 800, manaCost = 100, cooldownReady = true })
+local myHero = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 0, level = 4,
+    hp = 680, maxHp = 720, mp = 350, maxMp = 400, attackDmg = 62, attackRange = 670,
+    loc = Vector(-400, -400, 128), abilities = { nukeQ },
+})
+local lowVictim = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_DIRE, pid = 5, level = 3,
+    hp = 230, maxHp = 600, attackDmg = 48, attackRange = 600,
+    loc = Vector(-100, -400, 128), canBeSeen = true,
+})
+Mock.world.currentBot = myHero
+Mock.world.heroes = { myHero, lowVictim }
+Mock.world.creeps = {}
+Mock.world.towers = {}
+
+local tKill = LB.EvaluateLaneTrade(myHero, lowVictim)
+assertTrue(tKill.verdict == "COMMIT_KILL" and tKill.shouldKill and tKill.myTTK < tKill.enemyTTK,
+    "LB.EvaluateLaneTrade commits decisively to finish kill when myTTK beats enemyTTK")
+local laneKillAct = LB.EvaluateLaneAction(myHero, false)
+assertTrue(laneKillAct.action == "kill_commit" and laneKillAct.target == lowVictim,
+    "LB.EvaluateLaneAction executes kill_commit on TTK-verified low-HP lane target")
+
+-- 1b. Losing Trade (outnumbered 1v2 + enemy creeps + recently damaged -> backs off instead of dying!)
+local enemyUrsa = Mock.NewUnit({
+    name = "npc_dota_hero_ursa", team = TEAM_DIRE, pid = 6, level = 4,
+    hp = 850, maxHp = 850, attackDmg = 82, attackRange = 150,
+    loc = Vector(-300, -400, 128), canBeSeen = true,
+})
+local enemySup = Mock.NewUnit({
+    name = "npc_dota_hero_ogre_magi", team = TEAM_DIRE, pid = 7, level = 4,
+    hp = 820, maxHp = 820, attackDmg = 72, attackRange = 150,
+    loc = Vector(-280, -370, 128), canBeSeen = true,
+})
+local ec1 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-350, -390, 128), hp = 500, maxHp = 550 })
+local ec2 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-360, -410, 128), hp = 500, maxHp = 550 })
+local ec3 = Mock.NewUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, isHero = false, loc = Vector(-340, -420, 128), hp = 500, maxHp = 550 })
+myHero._hp = 380 -- 53% HP
+myHero.WasRecentlyDamagedByAnyHero = function() return true end
+Mock.world.heroes = { myHero, enemyUrsa, enemySup }
+Mock.world.creeps = { ec1, ec2, ec3 }
+local tLose = LB.EvaluateLaneTrade(myHero, enemyUrsa)
+assertTrue(tLose.verdict == "LOSING_TRADE" and tLose.losingTrade,
+    "LB.EvaluateLaneTrade identifies losing 1v2 + creep-aggro trade")
+local backAct = LB.EvaluateLaneAction(myHero, false)
+assertTrue(backAct.action == "losing_trade_back_off",
+    "LB.EvaluateLaneAction backs off immediately on losing lane trade instead of feeding")
+
+-- 2. Zero Premature Early Rotations (Laning XP Discipline!)
+-- 2a. Normal 2 enemy laners near healthy T1 at 4:00 must NOT pull sidelaners out of lane XP!
+local safeT1 = Mock.NewUnit({
+    name = "dota_goodguys_tower1_mid", team = TEAM_RADIANT, isHero = false, isTower = true, isBuilding = true,
+    hp = 1780, maxHp = 1800, loc = Vector(-1500, -1400, 128),
+})
+safeT1.TimeSinceDamagedByAnyHero = function() return 99 end
+Mock.world.towers = { [TEAM_RADIANT] = { [TOWER_MID_1] = safeT1 } }
+local farPos3 = Mock.NewUnit({
+    name = "npc_dota_hero_mars", team = TEAM_RADIANT, pid = 2, level = 5,
+    hp = 900, maxHp = 900, mp = 350, maxMp = 400, loc = Vector(-5500, 2200, 128),
+    items = { [15] = Mock.NewAbility({ name = "item_tpscroll", isItem = true, cooldownReady = true }) },
+})
+enemyUrsa._loc = Vector(-1100, -1100, 128)
+enemySup._loc  = Vector(-1150, -1150, 128)
+Mock.world.currentBot = farPos3
+Mock.world.heroes = { farPos3, enemyUrsa, enemySup }
+Mock.world.creeps = {}
+local earlyDefD, earlyDefP = TD.EvaluateDefense(farPos3, LANE_MID, 0.20, 3)
+assertTrue(earlyDefP == nil and earlyDefD <= 0.25,
+    "TowerDefense does NOT pull sidelaners out of lane XP at 4:00 for normal enemy laners near healthy T1")
+
+-- 2b. Pos 2/3 core at 6:30 (Level 5) stays in lane for Level 6 / 7:30 XP instead of rotating to gank!
+Mock.world.gameTime = 390; Mock.world.dotaTime = 390 -- 6:30
+local farIsoEnemy = Mock.NewUnit({
+    name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 8, level = 5,
+    hp = 400, maxHp = 700, loc = Vector(-3500, 1500, 128), canBeSeen = true,
+})
+Mock.world.heroes = { farPos3, farIsoEnemy }
+H.ResetCacheForTest()
+local earlyGank = CMM.EvaluateGank(farPos3, 3)
+assertTrue(not earlyGank.active,
+    "EvaluateGank holds Level 5 Pos 3 core in lane for Level 6 / 7:30 XP instead of early roaming")
+
+-- 2c. Routine 2v2 healthy lane standoff does NOT trigger BOT_MODE_ATTACK overriding laning CS!
+local allyLane1 = Mock.NewUnit({ name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 4, hp = 850, maxHp = 850, attackDmg = 60, loc = Vector(3000, -4000, 128) })
+local allyLane2 = Mock.NewUnit({ name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, pid = 4, level = 3, hp = 600, maxHp = 600, attackDmg = 48, loc = Vector(2900, -4100, 128) })
+local enLane1   = Mock.NewUnit({ name = "npc_dota_hero_axe", team = TEAM_DIRE, pid = 5, level = 4, hp = 920, maxHp = 920, attackDmg = 62, loc = Vector(3450, -3950, 128), canBeSeen = true })
+local enLane2   = Mock.NewUnit({ name = "npc_dota_hero_lich", team = TEAM_DIRE, pid = 6, level = 3, hp = 640, maxHp = 640, attackDmg = 50, loc = Vector(3550, -3900, 128), canBeSeen = true })
+Mock.world.currentBot = allyLane1
+Mock.world.heroes = { allyLane1, allyLane2, enLane1, enLane2 }
+Mock.world.towers = {}
+local lane2v2Des = CMM.EvaluateAttackOrTeamfight(allyLane1, true, 1)
+assertTrue(lane2v2Des == 0,
+    "EvaluateAttackOrTeamfight yields to LaningBrain during routine full-HP 2v2 laning standoff")
+
+-- 3. Strict Pro Play-From-Behind Protocol (dodge open 2v2, fight under tower or 3v2, no solo non-smoke ganks!)
+Mock.world.gameTime = 1200; Mock.world.dotaTime = 1200 -- 20:00 midgame
+MS.ResetForTest()
+MS.GetState(TEAM_RADIANT).posture = "BEHIND"
+allyLane1._loc = Vector(0, 0, 128)
+allyLane2._loc = Vector(-150, -100, 128)
+enLane1._loc   = Vector(350, 0, 128); enLane1._hp = 1600; enLane1._maxHp = 1600
+enLane2._loc   = Vector(450, 100, 128); enLane2._hp = 1300; enLane2._maxHp = 1300
+allyLane1._hp  = 1400; allyLane1._maxHp = 1400
+allyLane2._hp  = 1100; allyLane2._maxHp = 1100
+Mock.world.currentBot = allyLane1
+Mock.world.heroes = { allyLane1, allyLane2, enLane1, enLane2 }
+Mock.world.towers = {}
+H.ResetCacheForTest()
+local behindOpenDes = CMM.EvaluateAttackOrTeamfight(allyLane1, false, 1)
+assertTrue(behindOpenDes == 0,
+    "Play-From-Behind protocol dodges open-map even-numbers 2v2 fight instead of chain-feeding")
+
+-- With strict 3v2 numbers advantage while BEHIND -> DOES punish isolated enemy!
+local allyLane3 = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, level = 12, hp = 1200, maxHp = 1200, loc = Vector(-100, 150, 128) })
+Mock.world.heroes = { allyLane1, allyLane2, allyLane3, enLane1, enLane2 }
+local behind3v2Des = CMM.EvaluateAttackOrTeamfight(allyLane1, false, 1)
+assertTrue(behind3v2Des >= 0.84,
+    "Play-From-Behind protocol commits cleanly when catching enemies with 3v2 numbers advantage")
+
+-- Non-smoke solo gank while BEHIND is rejected!
+local soloFarE = Mock.NewUnit({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, pid = 7, level = 12, hp = 500, maxHp = 1200, loc = Vector(2000, 0, 128), canBeSeen = true })
+Mock.world.heroes = { allyLane3, soloFarE }
+Mock.world.currentBot = allyLane3
+H.ResetCacheForTest()
+local behindGank = CMM.EvaluateGank(allyLane3, 2)
+assertTrue(not behindGank.active,
+    "Play-From-Behind protocol rejects risky non-Smoke solo ganks while team is behind")
+
+-- 4. Pro Lane Sustain Itemization (Build-Path Ring of Health, Ring of Protection vs Phys, Stick/Raindrop vs Spell Spam, Tango vs Emergency Salve!)
+local origGIC = _G.GetItemComponents
+local origCost = _G.GetItemCost
+_G.GetItemComponents = function(name)
+    if name == "item_bfury" then return { { "item_ring_of_health", "item_void_stone", "item_broadsword", "item_quelling_blade" } } end
+    return {}
+end
+_G.GetItemCost = function(name)
+    local t = { item_ring_of_health = 700, item_ring_of_protection = 175, item_magic_stick = 200, item_infused_raindrop = 225, item_tango = 90, item_flask = 110 }
+    return t[name] or 200
+end
+RV.ResetCache()
+Mock.world.gameTime = 240; Mock.world.dotaTime = 240
+
+-- 4a. Build-Path Sustain: AM planning Battle Fury at 65% HP with 750g -> buys Ring of Health (zero wasted gold!)
+local amLaner = Mock.NewUnit({
+    name = "npc_dota_hero_antimage", team = TEAM_RADIANT, pid = 0, level = 5,
+    hp = 480, maxHp = 750, gold = 760, loc = Vector(2500, -4200, 128),
+})
+amLaner.purchaseListInReverseOrder = { "item_manta", "item_bfury" }
+Mock.world.currentBot = amLaner
+Mock.world.heroes = { amLaner }
+local pickRoH = AI.EvaluateProLaneSustain(amLaner, 1)
+assertTrue(pickRoH ~= nil and pickRoH.item == "item_ring_of_health" and pickRoH.isBuildPath,
+    "Pro Lane Sustain accelerates build-path Ring of Health for Battle Fury hero instead of spamming Salves")
+
+-- 4b. Physical Harass Counter: Hero laning vs Drow Ranger buys Ring of Protection (+2 armor, 175g)!
+local drowEnemy = Mock.NewUnit({ name = "npc_dota_hero_drow_ranger", team = TEAM_DIRE, pid = 5, level = 4, loc = Vector(2900, -4200, 128), canBeSeen = true })
+local offLaner = Mock.NewUnit({
+    name = "npc_dota_hero_centaur", team = TEAM_RADIANT, pid = 2, level = 4,
+    hp = 620, maxHp = 900, gold = 250, loc = Vector(2500, -4200, 128),
+})
+offLaner.purchaseListInReverseOrder = { "item_blink" }
+Mock.world.currentBot = offLaner
+Mock.world.heroes = { offLaner, drowEnemy }
+local pickRoP = AI.EvaluateProLaneSustain(offLaner, 3)
+assertTrue(pickRoP ~= nil and pickRoP.item == "item_ring_of_protection",
+    "Pro Lane Sustain buys Ring of Protection (+2 armor) against physical lane harass (Drow Ranger)")
+
+-- 4c. Spell Spam Counter: Hero laning vs Bristleback buys Magic Stick, then Infused Raindrop at 3:00+!
+local bbEnemy = Mock.NewUnit({ name = "npc_dota_hero_bristleback", team = TEAM_DIRE, pid = 6, level = 4, loc = Vector(2900, -4200, 128), canBeSeen = true })
+Mock.world.heroes = { offLaner, bbEnemy }
+local pickStick = AI.EvaluateProLaneSustain(offLaner, 3)
+assertTrue(pickStick ~= nil and pickStick.item == "item_magic_stick",
+    "Pro Lane Sustain buys Magic Stick against spell-spam laner (Bristleback)")
+offLaner._items[0] = Mock.NewAbility({ name = "item_magic_stick", isItem = true })
+Mock.world.itemStock["item_infused_raindrop"] = 2
+local pickDrop = AI.EvaluateProLaneSustain(offLaner, 3)
+assertTrue(pickDrop ~= nil and pickDrop.item == "item_infused_raindrop",
+    "Pro Lane Sustain buys Infused Raindrop at 3:00+ vs spell-spam laner once Stick is owned")
+
+-- 4d. Consumable discipline: 60% HP chip -> Tango (NOT Salve!); 30% HP critical -> emergency Salve!
+local genericLaner = Mock.NewUnit({
+    name = "npc_dota_hero_sven", team = TEAM_RADIANT, pid = 0, level = 4,
+    hp = 480, maxHp = 800, gold = 200, loc = Vector(2500, -4200, 128),
+})
+genericLaner.purchaseListInReverseOrder = { "item_echo_sabre" }
+Mock.world.currentBot = genericLaner
+Mock.world.heroes = { genericLaner }
+local pickChip = AI.EvaluateProLaneSustain(genericLaner, 1)
+assertTrue(pickChip ~= nil and pickChip.item == "item_tango",
+    "Pro Lane Sustain uses gold-efficient Tango (not Salve) for mild 60% HP chip harass")
+genericLaner._hp = 240 -- 30% HP emergency!
+local pickEmerg = AI.EvaluateProLaneSustain(genericLaner, 1)
+assertTrue(pickEmerg ~= nil and pickEmerg.item == "item_flask",
+    "Pro Lane Sustain buys emergency Salve when critically low (<38% HP)")
+
+_G.GetItemComponents = origGIC
+_G.GetItemCost = origCost
+RV.ResetCache()
+end)()
+
 print(string.format("\n========================================"))
 print(string.format("RESULTS: %d passed, %d failed", passed, failed))
 print(string.format("========================================"))

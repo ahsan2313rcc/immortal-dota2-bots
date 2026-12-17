@@ -81,7 +81,9 @@ function GetDesire()
 	and #J.Utils.GetLastSeenEnemyIdsNearLocation(bot:GetLocation(), 800) > 0 then
 		local nLaneFrontLocation = GetLaneFrontLocation(GetTeam(), bot:GetAssignedLane(), 0)
 		local nDistFromLane = GetUnitToLocationDistance(bot, nLaneFrontLocation)
-		if not J.WeAreStronger(bot, 1200) or (nDistFromLane > 700 and J.GetHP(bot) < 0.7) then
+		-- Only abandon laning on hero damage when genuinely low HP (<25%) or stranded far from lane;
+		-- taking 1-2 routine harass pokes must NEVER kick a hero out of lane XP!
+		if J.GetHP(bot) < 0.25 or (nDistFromLane > 950 and J.GetHP(bot) < 0.50) then
 			return BOT_MODE_DESIRE_NONE
 		end
 	end
@@ -90,9 +92,6 @@ function GetDesire()
 	if J.Utils.IsTeamPushingSecondTierOrHighGround(bot) then
 		return BOT_MODE_DESIRE_NONE
 	end
-	-- if J.ShouldGoFarmDuringLaning(bot) then
-	-- 	return 0.2
-	-- end
 
 	if local_mode_laning_generic or (J.GetPosition(bot) == 1 and J.IsPosxHuman(5)) then
 		-- last hit
@@ -112,10 +111,13 @@ function GetDesire()
 		return 1
 	end
 
-	if currentTime <= 10 then return 0.268 end
-	if currentTime <= 9 * 60 and botLV <= 7 then return 0.446 end
-	if currentTime <= 12 * 60 and botLV <= 11 then return 0.369 end
-	if botLV <= 14 and J.GetCoresAverageNetworth() < 7000 then return 0.2 end
+	-- Pro Lane XP Discipline: keep heroes firmly anchored in lane gaining XP & CS (0-10 min),
+	-- yielding cleanly only to Retreat (<25% HP), TTK-verified Kill Commit (0.84+), or Real Tower Siege (0.78+).
+	if currentTime <= 10 then return 0.45 end
+	if currentTime <= 7.5 * 60 and botLV <= 6 then return 0.66 end
+	if currentTime <= 10 * 60 and botLV <= 9 then return 0.56 end
+	if currentTime <= 12 * 60 and botLV <= 11 then return 0.40 end
+	if botLV <= 14 and J.GetCoresAverageNetworth() < 7000 then return 0.22 end
 
 	J.Utils.GameStates.passiveLaningTime = true
 	return 0.01

@@ -173,26 +173,38 @@ function GetDesireHelper()
     -- ImmortalAI Laning Pressure, Aggressive Denies & Lethal Kill-Commit vs Return-to-Farm
     immortalLanePlan = nil
     if J.IsInLaningPhase() and LaningBrain and LaningBrain.EvaluateLaneAction
-        and (not J.IsRetreating(bot)) and (not J.IsDefending(bot)) and J.GetHP(bot) >= 0.36 then
+        and (not J.IsRetreating(bot)) and (not J.IsDefending(bot)) and J.GetHP(bot) >= 0.26 then
         local okLP, lPlan = pcall(LaningBrain.EvaluateLaneAction, bot, IsSupport)
         if okLP and lPlan and lPlan.action then
             if lPlan.action == "shed_tower_aggro" and J.IsValid(lPlan.target) then
                 immortalLanePlan = lPlan
                 return 0.92
-            elseif lPlan.action == "deny" and J.IsValid(lPlan.target) and J.CanBeAttacked(lPlan.target) then
+            elseif lPlan.action == "losing_trade_back_off" and lPlan.loc then
                 immortalLanePlan = lPlan
-                return 0.86
+                return 0.88
+            elseif lPlan.action == "fow_back_off" and lPlan.loc then
+                immortalLanePlan = lPlan
+                return 0.85
             elseif lPlan.action == "kill_commit" and J.IsValidHero(lPlan.target) then
                 local okCh, chDec = pcall(LaningBrain.ShouldChaseKillOrReturnToFarm, bot, lPlan.target)
                 if okCh and chDec and chDec.shouldChase then
                     immortalLanePlan = lPlan
                     targetUnit = lPlan.target
                     SetStickyTarget(lPlan.target)
-                    return chDec.desire or 0.84
+                    return chDec.desire or 0.86
                 end
+            elseif lPlan.action == "last_hit" and J.IsValid(lPlan.target) and J.CanBeAttacked(lPlan.target) then
+                immortalLanePlan = lPlan
+                return 0.87
+            elseif lPlan.action == "deny" and J.IsValid(lPlan.target) and J.CanBeAttacked(lPlan.target) then
+                immortalLanePlan = lPlan
+                return 0.84
+            elseif lPlan.action == "creep_aggro_pull" and J.IsValidHero(lPlan.target) then
+                immortalLanePlan = lPlan
+                return 0.72
             elseif lPlan.action == "harass" and J.IsValidHero(lPlan.target) and X.CanBeAttacked(lPlan.target) then
                 immortalLanePlan = lPlan
-                return 0.62
+                return 0.70
             end
         end
     end
@@ -403,16 +415,21 @@ function Think()
 		return
 	end
 
-	-- ImmortalAI Laning Pressure, Aggressive Denies, Tower Aggro Shed & Lethal Lane Kill Completion
-	if immortalLanePlan ~= nil and J.Utils.IsValidUnit(immortalLanePlan.target) and immortalLanePlan.target:IsAlive() then
+	-- ImmortalAI Laning Pressure, Trade Disengage, Last-Hit/Deny, Tower Aggro Shed & Lethal Lane Kill Completion
+	if immortalLanePlan ~= nil then
 		local act = immortalLanePlan.action
-		if act == "shed_tower_aggro" or act == "deny" then
-			bot:Action_AttackUnit(immortalLanePlan.target, true)
+		if (act == "losing_trade_back_off" or act == "fow_back_off") and immortalLanePlan.loc then
+			bot:Action_MoveToLocation(immortalLanePlan.loc)
 			return
-		elseif (act == "kill_commit" or act == "harass") and X.CanBeAttacked(immortalLanePlan.target) then
-			bot:SetTarget(immortalLanePlan.target)
-			bot:Action_AttackUnit(immortalLanePlan.target, true)
-			return
+		elseif J.Utils.IsValidUnit(immortalLanePlan.target) and immortalLanePlan.target:IsAlive() then
+			if act == "shed_tower_aggro" or act == "last_hit" or act == "deny" or act == "creep_aggro_pull" then
+				bot:Action_AttackUnit(immortalLanePlan.target, true)
+				return
+			elseif (act == "kill_commit" or act == "harass") and X.CanBeAttacked(immortalLanePlan.target) then
+				bot:SetTarget(immortalLanePlan.target)
+				bot:Action_AttackUnit(immortalLanePlan.target, true)
+				return
+			end
 		end
 	end
 
