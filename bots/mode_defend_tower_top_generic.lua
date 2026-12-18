@@ -26,6 +26,7 @@ function GetDesire()
 end
 
 function Think()
+	if bot:IsCastingAbility() or bot:IsUsingAbility() or bot:IsChanneling() then return end
 	if lastPlan and TD and TD.ExecuteDefense then
 		local ok, handled = pcall(TD.ExecuteDefense, bot, LANE_TOP, lastPlan)
 		if ok and handled then return end

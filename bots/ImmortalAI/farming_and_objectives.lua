@@ -129,7 +129,80 @@ function FO.AdjustFarmDesire(bot, baseDesire, posRole)
         d = math.min(d, 0.42)
     end
 
+    -- E. CORE FARM EFFICIENCY FLOOR: When no base defense or won-fight objective rush is active,
+    --    ensure Pos 1 (and underfarmed Pos 2/3) stays above passive roam/escort desires so cores
+    --    continuously chain waves -> camps -> camps instead of idling!
+    local role = posRole or 3
+    if role == 1 and d >= 0.45 and st.enemiesAtBase == 0 and not (st.aliveAllies - st.aliveEnemies >= 3 and getNow() >= 900) then
+        d = math.max(d, 0.77)
+    elseif (role == 2 or role == 3) and d >= 0.50 and st.enemiesAtBase == 0 and timing.holdForTiming then
+        d = math.max(d, 0.76)
+    end
+
     return math.max(0.0, math.min(0.84, d))
+end
+
+--------------------------------------------------------------------------------
+-- Internal Camp Helpers (Live Patch-Proof GetNeutralSpawners + Passable Pull Vector)
+--------------------------------------------------------------------------------
+local function collectLiveCamps(availableCamps)
+    local out = {}
+    if availableCamps and #availableCamps > 0 then
+        for i = 1, #availableCamps do
+            local c = availableCamps[i]
+            if c and c.cattr and c.cattr.location then
+                out[#out + 1] = {
+                    location = c.cattr.location,
+                    type     = c.type or c.cattr.type or "medium",
+                    team     = c.cattr.team,
+                }
+            elseif c and c.location then
+                out[#out + 1] = {
+                    location = c.location,
+                    type     = c.type or "medium",
+                    team     = c.team,
+                }
+            end
+        end
+    end
+    if #out == 0 and GetNeutralSpawners then
+        local ok, raw = pcall(GetNeutralSpawners)
+        if ok and type(raw) == "table" then
+            for _, camp in pairs(raw) do
+                if camp and camp.location then
+                    out[#out + 1] = {
+                        location = camp.location,
+                        type     = camp.type or "medium",
+                        team     = camp.team,
+                    }
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- Finds a genuinely passable pull-out point ~760u from campLoc (prefers direction toward prefLoc,
+-- falling back across 8 angles so bots never walk into cliffs/trees while stacking or pulling!)
+local function findPassablePullLoc(campLoc, prefLoc, dist)
+    dist = dist or 760
+    local primary = U.PointTowards(campLoc, prefLoc, dist)
+    if not IsLocationPassable then return primary end
+
+    local okP, passP = pcall(IsLocationPassable, primary)
+    if okP and passP then return primary end
+
+    local baseAngle = math.atan2(prefLoc.y - campLoc.y, prefLoc.x - campLoc.x)
+    local offsets = { 0.45, -0.45, 0.90, -0.90, 1.35, -1.35, 1.80, -1.80, math.pi }
+    for i = 1, #offsets do
+        local ang = baseAngle + offsets[i]
+        local cand = Vector(campLoc.x + math.cos(ang) * dist, campLoc.y + math.sin(ang) * dist, campLoc.z or 128)
+        local okC, passC = pcall(IsLocationPassable, cand)
+        if okC and passC then
+            return cand
+        end
+    end
+    return primary
 end
 
 --------------------------------------------------------------------------------
@@ -247,7 +320,7 @@ function FO.ShouldSelfStackCamp(bot, campLoc, nearbyNeutrals)
     local secsLeft = math.max(1, 60 - sec)
     if totalHp > dps * math.min(3.5, secsLeft * 0.65) then
         local fountain = U.GetTeamFountain(bot:GetTeam())
-        local pullLoc = U.PointTowards(campLoc, fountain, 780)
+        local pullLoc = findPassablePullLoc(campLoc, fountain, 780)
         if sec <= 53 then
             return pullLoc, "aggro", firstValid
         end
@@ -257,10 +330,10 @@ function FO.ShouldSelfStackCamp(bot, campLoc, nearbyNeutrals)
 end
 
 --------------------------------------------------------------------------------
--- 3b. Support / Passing-Hero Opportunistic Camp Stacking (:48-:58)
--- Uses live OHA camp table (guaranteed valid 7.42 camp coordinates!) so Pos 4/5
--- supports stack nearby Ancient/Large/Medium camps for their cores whenever safe!
--- Returns: { active = bool, desire = number, phase = "approach"|"aggro"|"pull",
+-- 3b. Support / Passing-Hero Opportunistic Camp Stacking (:46-:58)
+-- Uses live `GetNeutralSpawners()` directly (works from 1:45 onward, even during
+-- laning when `availableCampTable` isn't populated yet!) and passable pull angles.
+-- Returns: { active = bool, desire = number, phase = "approach"|"aggro"|"pull"|"wait",
 --            campLoc = Vector, moveLoc = Vector, target = unit|nil, reason = string }
 --------------------------------------------------------------------------------
 function FO.EvaluateSupportStack(bot, pos, availableCamps)
@@ -271,49 +344,52 @@ function FO.EvaluateSupportStack(bot, pos, availableCamps)
     local now = getNow()
     if now < 105 then return none end
     local sec = math.floor(now) % 60
-    if sec < 48 or sec > 58 then return none end
+    if sec < 46 or sec > 58 then return none end
 
     local team = bot:GetTeam()
     local bLoc = bot:GetLocation()
-    if U.GetHealthPct(bot) < 0.50 then return none end
+    if U.GetHealthPct(bot) < 0.45 then return none end
 
     local st = MS.GetState(team)
     if st.posture == "DEFEND_BASE" or st.enemiesAtBase >= 1 then return none end
 
-    local nearEnemies = bot:GetNearbyHeroes(1150, true, BOT_MODE_NONE) or {}
+    local nearEnemies = bot:GetNearbyHeroes(1100, true, BOT_MODE_NONE) or {}
     if #nearEnemies >= 1 then return none end
 
     local fountain = U.GetTeamFountain(team)
+    local enemyFountain = U.GetTeamFountain((team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT)
     local triLoc = (team == TEAM_RADIANT) and RADIANT_TRIANGLE_CENTER or DIRE_TRIANGLE_CENTER
     local bestCampLoc, bestScore = nil, -1e9
 
-    if availableCamps and #availableCamps > 0 then
-        for i = 1, #availableCamps do
-            local c = availableCamps[i]
-            if c and c.cattr and c.cattr.location then
-                local cLoc = c.cattr.location
-                local d = U.Dist2D(bLoc, cLoc)
-                if d <= 1500 then
-                    local fow = FS.GetLocationFoWDanger(team, cLoc)
-                    if not fow.isDangerZone then
-                        local sc = 120 - d * 0.06
-                        if c.type == "ancient" or c.cattr.type == "ancient" or U.Dist2D(cLoc, triLoc) <= 1300 then
-                            sc = sc + 45 -- Stacking Triangle Ancients is huge GPM for carry!
-                        elseif c.type == "large" or c.cattr.type == "large" then
-                            sc = sc + 25
-                        end
-                        if sc > bestScore then
-                            bestScore = sc
-                            bestCampLoc = cLoc
-                        end
+    local camps = collectLiveCamps(availableCamps)
+    if #camps > 0 then
+        for i = 1, #camps do
+            local c = camps[i]
+            local cLoc = c.location
+            local d = U.Dist2D(bLoc, cLoc)
+            local isAlliedSide = (c.team == team) or (U.Dist2D(cLoc, fountain) <= U.Dist2D(cLoc, enemyFountain) + 600)
+            if d <= 1850 and isAlliedSide then
+                local fow = FS.GetLocationFoWDanger(team, cLoc)
+                if not fow.isDangerZone then
+                    local sc = 130 - d * 0.055
+                    if c.type == "ancient" or U.Dist2D(cLoc, triLoc) <= 1350 then
+                        sc = sc + 48 -- Stacking Triangle Ancients is huge GPM for carry!
+                    elseif c.type == "large" then
+                        sc = sc + 28
+                    elseif c.type == "medium" then
+                        sc = sc + 14
+                    end
+                    if sc > bestScore then
+                        bestScore = sc
+                        bestCampLoc = cLoc
                     end
                 end
             end
         end
     else
-        -- Safe fallback triangle camps when live camp table isn't passed (e.g. unit tests)
+        -- Safe fallback triangle camps when GetNeutralSpawners isn't available (e.g. unit tests)
         local dTri = U.Dist2D(bLoc, triLoc)
-        if dTri <= 1500 then
+        if dTri <= 1850 then
             bestCampLoc = triLoc
         end
     end
@@ -321,15 +397,17 @@ function FO.EvaluateSupportStack(bot, pos, availableCamps)
     if not bestCampLoc then return none end
 
     local distCamp = U.Dist2D(bLoc, bestCampLoc)
-    local pullLoc = U.PointTowards(bestCampLoc, fountain, 780)
-    local neutrals = bot:GetNearbyNeutralCreeps(900) or {}
+    local pullLoc = findPassablePullLoc(bestCampLoc, fountain, 780)
+    local neutrals = (bot.GetNearbyNeutralCreeps and bot:GetNearbyNeutralCreeps(900)) or {}
 
+    -- Desire 0.84 beats mode_laning & support escort (0.78-0.82) for the brief 10s stack window,
+    -- while still yielding immediately to teamfights (0.89+), attacks (0.86+), & tower defenses (0.85+)!
     if sec >= 54 then
         -- Pull phase (:54..:58): run straight out of spawn box so neutrals leash out at :00!
         if #neutrals >= 1 or distCamp <= 900 then
             return {
                 active  = true,
-                desire  = 0.76,
+                desire  = 0.84,
                 phase   = "pull",
                 campLoc = bestCampLoc,
                 moveLoc = pullLoc,
@@ -343,7 +421,7 @@ function FO.EvaluateSupportStack(bot, pos, availableCamps)
         if #neutrals >= 1 and U.IsValidUnit(neutrals[1]) then
             return {
                 active  = true,
-                desire  = 0.76,
+                desire  = 0.84,
                 phase   = "aggro",
                 campLoc = bestCampLoc,
                 moveLoc = pullLoc,
@@ -353,7 +431,7 @@ function FO.EvaluateSupportStack(bot, pos, availableCamps)
         elseif distCamp > 380 then
             return {
                 active  = true,
-                desire  = 0.75,
+                desire  = 0.83,
                 phase   = "approach",
                 campLoc = bestCampLoc,
                 moveLoc = bestCampLoc,
@@ -363,11 +441,11 @@ function FO.EvaluateSupportStack(bot, pos, availableCamps)
         end
         return none
     else
-        -- Approach phase (:48..:52): arrive right beside camp in time for :53 aggro!
+        -- Approach phase (:46..:52): arrive right beside camp in time for :53 aggro!
         if distCamp > 380 then
             return {
                 active  = true,
-                desire  = 0.74,
+                desire  = 0.83,
                 phase   = "approach",
                 campLoc = bestCampLoc,
                 moveLoc = bestCampLoc,
@@ -375,15 +453,161 @@ function FO.EvaluateSupportStack(bot, pos, availableCamps)
                 reason  = "support_stack_approach",
             }
         else
-            -- Already at camp waiting 1-2s for :53!
             return {
                 active  = true,
-                desire  = 0.74,
+                desire  = 0.83,
                 phase   = "wait",
                 campLoc = bestCampLoc,
-                moveLoc = U.PointTowards(bestCampLoc, fountain, 360),
+                moveLoc = findPassablePullLoc(bestCampLoc, fountain, 360),
                 target  = nil,
                 reason  = "support_stack_wait_53",
+            }
+        end
+    end
+end
+
+--------------------------------------------------------------------------------
+-- 3c. Pro Laning Camp Pulling (Pos 5 Small Camp :15/:45 & Pos 4 Large Camp :17/:47)
+-- Denies enemy creep waves & resets pushed lane equilibrium right in front of tower!
+-- Returns: { active = bool, desire = number, phase = "approach"|"aggro"|"pull"|"wait",
+--            campLoc = Vector, moveLoc = Vector, target = unit|nil, reason = string }
+--------------------------------------------------------------------------------
+function FO.EvaluateLanePull(bot, pos, availableCamps)
+    local none = { active = false, desire = 0, reason = "no_pull_window" }
+    if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return none end
+    if pos ~= 4 and pos ~= 5 then return none end
+
+    local now = getNow()
+    if now < 105 or now > 540 then return none end -- Laning phase pulls (1:45 - 9:00)
+
+    local team = bot:GetTeam()
+    local bLoc = bot:GetLocation()
+    if U.GetHealthPct(bot) < 0.45 then return none end
+
+    -- Don't abandon carry if an enemy is actively diving right next to us!
+    local nearEnemies = (bot.GetNearbyHeroes and bot:GetNearbyHeroes(1050, true, BOT_MODE_NONE)) or {}
+    if #nearEnemies >= 2 then return none end
+
+    -- Safe Lane: Radiant BOT / Dire TOP (Pos 5 -> Small Camp at :15 / :45)
+    -- Offlane  : Radiant TOP / Dire BOT (Pos 4 -> Large Camp at :17 / :47)
+    local safeLane = (team == TEAM_RADIANT) and LANE_BOT or LANE_TOP
+    local offLane  = (team == TEAM_RADIANT) and LANE_TOP or LANE_BOT
+    local myLane   = (pos == 5) and safeLane or offLane
+    local wantType = (pos == 5) and "small" or "large"
+
+    -- Only pull when our lane equilibrium is pushed too far forward toward the enemy tower!
+    local laneFrontAmt = 0.45
+    if GetLaneFrontAmount then
+        local okF, amt = pcall(GetLaneFrontAmount, team, myLane, false)
+        if okF and type(amt) == "number" then laneFrontAmt = amt end
+    end
+    local pushThresh = (pos == 5) and 0.32 or 0.50
+    if laneFrontAmt < pushThresh then
+        return none
+    end
+
+    -- Exact pull timing windows (:15/:45 for Small Camp, :17/:47 for Large Camp)
+    local sec = math.floor(now) % 60
+    local halfSec = sec % 30 -- 0..29 (mirrors :00-:29 and :30-:59 wave spawns!)
+    local aggroSec = (pos == 5) and 15 or 17
+    if halfSec < (aggroSec - 5) or halfSec > (aggroSec + 6) then
+        return none
+    end
+
+    -- Find the closest matching live Small/Large pull camp near our lane!
+    local laneAnchor = nil
+    if GetLaneFrontLocation then
+        local okL, loc = pcall(GetLaneFrontLocation, team, myLane, -350)
+        if okL and loc then laneAnchor = loc end
+    end
+    laneAnchor = laneAnchor or bLoc
+
+    local fountain = U.GetTeamFountain(team)
+    local enemyFountain = U.GetTeamFountain((team == TEAM_RADIANT) and TEAM_DIRE or TEAM_RADIANT)
+    local camps = collectLiveCamps(availableCamps)
+    local bestCampLoc, bestDist = nil, 2400
+
+    for i = 1, #camps do
+        local c = camps[i]
+        if c.type == wantType then
+            local cLoc = c.location
+            local dHero = U.Dist2D(bLoc, cLoc)
+            local dLane = U.Dist2D(laneAnchor, cLoc)
+            local sideOk = (pos == 4) or (c.team == team) or (U.Dist2D(cLoc, fountain) <= U.Dist2D(cLoc, enemyFountain))
+            if sideOk and dHero <= 2200 and dLane <= 2400 and dHero < bestDist then
+                bestDist = dHero
+                bestCampLoc = cLoc
+            end
+        end
+    end
+
+    if not bestCampLoc then return none end
+
+    -- Pull straight toward the lane wave intersection point so allied lane creeps aggro onto neutrals!
+    local pullTargetLoc = findPassablePullLoc(bestCampLoc, laneAnchor, 780)
+    local distCamp = U.Dist2D(bLoc, bestCampLoc)
+    local neutrals = (bot.GetNearbyNeutralCreeps and bot:GetNearbyNeutralCreeps(850)) or {}
+
+    if halfSec >= (aggroSec + 1) then
+        -- Pull phase (:16..:21 / :46..:51 for Small; :18..:23 / :48..:53 for Large):
+        -- drag aggroed neutrals directly into our incoming lane creep wave!
+        if #neutrals >= 1 or distCamp <= 900 then
+            return {
+                active  = true,
+                desire  = 0.84,
+                phase   = "pull",
+                campLoc = bestCampLoc,
+                moveLoc = pullTargetLoc,
+                target  = neutrals[1],
+                reason  = (pos == 5) and "pos5_small_camp_lane_pull" or "pos4_large_camp_lane_pull",
+            }
+        end
+        return none
+    elseif halfSec >= aggroSec then
+        -- Aggro phase (:15/:45 Small, :17/:47 Large): hit neutral once to pull wave!
+        if #neutrals >= 1 and U.IsValidUnit(neutrals[1]) then
+            return {
+                active  = true,
+                desire  = 0.84,
+                phase   = "aggro",
+                campLoc = bestCampLoc,
+                moveLoc = pullTargetLoc,
+                target  = neutrals[1],
+                reason  = (pos == 5) and "pos5_small_camp_pull_aggro" or "pos4_large_camp_pull_aggro",
+            }
+        elseif distCamp > 380 then
+            return {
+                active  = true,
+                desire  = 0.83,
+                phase   = "approach",
+                campLoc = bestCampLoc,
+                moveLoc = bestCampLoc,
+                target  = nil,
+                reason  = "lane_pull_approach",
+            }
+        end
+        return none
+    else
+        -- Approach / stage beside pull camp 2-5s before pull second
+        if distCamp > 360 then
+            return {
+                active  = true,
+                desire  = 0.83,
+                phase   = "approach",
+                campLoc = bestCampLoc,
+                moveLoc = bestCampLoc,
+                target  = nil,
+                reason  = "lane_pull_approach",
+            }
+        else
+            return {
+                active  = true,
+                desire  = 0.83,
+                phase   = "wait",
+                campLoc = bestCampLoc,
+                moveLoc = findPassablePullLoc(bestCampLoc, laneAnchor, 340),
+                target  = nil,
+                reason  = "lane_pull_stage_wait",
             }
         end
     end

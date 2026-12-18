@@ -1,7 +1,7 @@
 --[[ ImmortalAI Version Metadata ]]
 local ____exports = {}
-____exports.number = "v2.5 (7.42a)"
+____exports.number = "v2.6 (7.42a)"
 ____exports.recentChangeLogs = {
-    "v2.5: Clean Core Item Scaling + Spectator Quickbuy Plan + Full 129-Hero Counter Drafting + Spell/Attack Execution Fixes + Wards/Dust/Smoke & Combine Self-Healer"
+    "v2.6: Zero Mid-Cast Spell Cancels + Teamfight Hysteresis + Pro Lane Camp Pulling (:15/:45 & :17/:47) + Live GetNeutralSpawners Stacking + Core Farm Efficiency"
 }
 return ____exports

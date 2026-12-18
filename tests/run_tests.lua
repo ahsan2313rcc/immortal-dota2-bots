@@ -1640,11 +1640,11 @@ local linaPF = Mock.NewUnit({
 })
 linaPF._casting = true
 Mock.world.heroes = { linaPF, bkbCarrier }
-local didFake1, fakeKind1 = CO.TryCancelWhiffOrPumpFake(linaPF)
-assertTrue(didFake1 and fakeKind1 == "pump_fake_lina_light_strike_array",
-    "CombatOptimizer pump-fakes 1v1 non-ultimate Lina Light Strike Array once to bait enemy ready BKB")
+local didFake1 = CO.TryCancelWhiffOrPumpFake(linaPF)
+assertTrue(not didFake1,
+    "CombatOptimizer NEVER stutter-cancels normal spells (Lina Light Strike Array) mid-cast")
 local didFake2 = CO.TryCancelWhiffOrPumpFake(linaPF)
-assertTrue(not didFake2, "CombatOptimizer does NOT loop pump-fakes (commits real spell on follow-up cast)")
+assertTrue(not didFake2, "CombatOptimizer commits spells cleanly without stutter loops")
 
 -- 7. Lane Ranged-Creep Spell Secure during BOT_MODE_LANING!
 local midLina = Mock.NewUnit({
@@ -3905,8 +3905,8 @@ AI.ResetForTest()
 EI.ResetForTest()
 CMM.ResetForTest()
 
--- 1. Version bumped cleanly to v2.5 (7.42a)
-assertEq(Version.number, "v2.5 (7.42a)", "Version.number is bumped to v2.5 (7.42a)")
+-- 1. Version bumped cleanly to v2.6 (7.42a)
+assertEq(Version.number, "v2.6 (7.42a)", "Version.number is bumped to v2.6 (7.42a)")
 
 -- 2. Zero small-item bloat: strict max-1 off-build lane item cap & 13:00/4200 NW core scaling protection
 Mock.world.dotaTime = 240
@@ -3981,6 +3981,127 @@ castingHero.Action_AttackUnit = function() moveCalled = true end
 local enemyTarget = Mock.NewUnit({ name = "npc_dota_hero_lina", team = TEAM_DIRE, pid = 5, loc = Vector(300, 0, 128), canBeSeen = true })
 CMM.ExecuteAttackOrTeamfight(castingHero, { mode = "teamfight", target = enemyTarget, moveLoc = enemyTarget:GetLocation() })
 assertTrue(not moveCalled, "ExecuteAttackOrTeamfight never overrides an active spell cast with move/attack")
+end)()
+
+--------------------------------------------------------------------------------
+-- 37. v2.6 Zero Mid-Cast Spell Cancels, Pro Lane Camp Pulling & Live Stacking
+--------------------------------------------------------------------------------
+print("\n[37] Testing v2.6 Zero Mid-Cast Cancels, Lane Camp Pulling & Live Stacking")
+;(function()
+local CO = require(GetScriptDirectory() .. "/ImmortalAI/combat_optimizer")
+local TD = require(GetScriptDirectory() .. "/ImmortalAI/tower_defense")
+local FO = require(GetScriptDirectory() .. "/ImmortalAI/farming_and_objectives")
+local MS = require(GetScriptDirectory() .. "/ImmortalAI/macro_strategy")
+
+-- 1. Normal ground/skillshot spells cast on creeps/neutrals/fog (0 enemy heroes!) are NEVER canceled!
+local farmingLina = Mock.NewUnit({
+    name = "npc_dota_hero_lina", team = TEAM_RADIANT, pid = 1, hp = 900, maxHp = 1000,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_FARM,
+    activeAbility = Mock.NewAbility({ name = "lina_light_strike_array", level = 4 }),
+})
+farmingLina._casting = true
+Mock.world.heroes = { farmingLina } -- 0 enemy heroes!
+assertTrue(not CO.TryCancelWhiffOrPumpFake(farmingLina),
+    "TryCancelWhiffOrPumpFake NEVER cancels Lina LSA cast on creeps/neutrals/fog")
+
+local fissureES = Mock.NewUnit({
+    name = "npc_dota_hero_earthshaker", team = TEAM_RADIANT, pid = 3, hp = 1200, maxHp = 1400,
+    loc = Vector(0, 0, 128), mode = BOT_MODE_ATTACK,
+    activeAbility = Mock.NewAbility({ name = "earthshaker_fissure", level = 4 }),
+})
+fissureES._casting = true
+assertTrue(not CO.TryCancelWhiffOrPumpFake(fissureES),
+    "TryCancelWhiffOrPumpFake NEVER cancels Earthshaker Fissure cast into fog or at max range")
+
+-- 2. TD.ExecuteDefense NEVER cancels an active spell cast while defending a tower!
+local defMoved = false
+local defCaster = Mock.NewUnit({
+    name = "npc_dota_hero_warlock", team = TEAM_RADIANT, pid = 4, hp = 1000, maxHp = 1100,
+    loc = Vector(-4000, -4000, 128),
+})
+defCaster._casting = true
+defCaster.Action_MoveToLocation = function() defMoved = true end
+defCaster.Action_AttackUnit = function() defMoved = true end
+local defTower = Mock.NewUnit({ name = "dota_goodguys_tower1_bot", team = TEAM_RADIANT, isHero = false, loc = Vector(-4200, -4200, 128) })
+TD.ExecuteDefense(defCaster, LANE_BOT, { kind = "walk_defend", struct = defTower, loc = defTower:GetLocation() })
+assertTrue(not defMoved, "TD.ExecuteDefense never overrides an active spell cast with move/attack")
+
+-- 3. Pro Laning Camp Pulling: Pos 5 pulls Safe-Lane Small Camp at :15/:45 when wave is pushed!
+local origSpawners = _G.GetNeutralSpawners
+local origLaneAmt  = _G.GetLaneFrontAmount
+local origLaneLoc  = _G.GetLaneFrontLocation
+local smallCampLoc = Vector(3000, -4500, 128)
+local triAncLoc    = Vector(-3100, -250, 256)
+_G.GetNeutralSpawners = function()
+    return {
+        { location = smallCampLoc, type = "small",   team = TEAM_RADIANT },
+        { location = triAncLoc,    type = "ancient", team = TEAM_RADIANT },
+    }
+end
+_G.GetLaneFrontAmount = function() return 0.48 end -- pushed past 0.32 threshold!
+_G.GetLaneFrontLocation = function() return Vector(3800, -5200, 128) end
+
+Mock.world.dotaTime = 255 -- 4:15 (:15 exact aggro second for Small Camp!)
+local pos5Puller = Mock.NewUnit({
+    name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, pid = 4,
+    hp = 680, maxHp = 700, loc = Vector(3150, -4550, 128),
+})
+local smallNeutral = Mock.NewUnit({
+    name = "npc_dota_neutral_kobold", team = TEAM_NEUTRAL, isHero = false,
+    hp = 240, maxHp = 240, loc = smallCampLoc, canBeSeen = true,
+})
+Mock.world.heroes = { pos5Puller }
+Mock.world.neutrals = { smallNeutral }
+Mock.world.currentBot = pos5Puller
+local pullAggro = FO.EvaluateLanePull(pos5Puller, 5, nil)
+assertTrue(pullAggro.active and pullAggro.phase == "aggro" and pullAggro.desire >= 0.83,
+    "Pos 5 aggros Safe-Lane Small Camp at :15 via live GetNeutralSpawners when wave is pushed")
+
+Mock.world.dotaTime = 258 -- 4:18 (pull into lane wave!)
+local pullRun = FO.EvaluateLanePull(pos5Puller, 5, nil)
+assertTrue(pullRun.active and pullRun.phase == "pull" and pullRun.desire >= 0.83,
+    "Pos 5 drags aggroed Small Camp directly into Safe-Lane creep wave at :18")
+
+-- When Safe Lane wave is already safely near own tower (0.20 < 0.32), do NOT pull!
+_G.GetLaneFrontAmount = function() return 0.20 end
+local pullSkip = FO.EvaluateLanePull(pos5Puller, 5, nil)
+assertTrue(not pullSkip.active, "Pos 5 does NOT pull when Safe-Lane wave equilibrium is already near own tower")
+
+-- 4. Support Stacking works from minute 2:00 via live GetNeutralSpawners even when availableCampTable == nil!
+Mock.world.dotaTime = 173 -- 2:53 (:53 stack aggro second!)
+MS.GetState(TEAM_RADIANT).posture = "EVEN"
+MS.GetState(TEAM_RADIANT).enemiesAtBase = 0
+local pos4Stacker = Mock.NewUnit({
+    name = "npc_dota_hero_rubick", team = TEAM_RADIANT, pid = 3,
+    hp = 720, maxHp = 750, loc = Vector(-3000, -200, 256),
+})
+local ancNeutral = Mock.NewUnit({
+    name = "npc_dota_neutral_black_dragon", team = TEAM_NEUTRAL, isHero = false,
+    hp = 1500, maxHp = 1500, loc = triAncLoc, canBeSeen = true,
+})
+Mock.world.heroes = { pos4Stacker }
+Mock.world.neutrals = { ancNeutral }
+Mock.world.currentBot = pos4Stacker
+local stackDir = FO.EvaluateSupportStack(pos4Stacker, 4, nil) -- nil availableCampTable!
+assertTrue(stackDir.active and stackDir.phase == "aggro" and stackDir.desire >= 0.83,
+    "Support stacking discovers live camps via GetNeutralSpawners from 1:45+ with 0.84 desire")
+
+-- 5. Core Farm Efficiency Floor keeps Pos 1 carry actively farming (>= 0.77) in mid-game
+Mock.world.dotaTime = 900
+MS.GetState(TEAM_RADIANT).aliveAllies = 5
+MS.GetState(TEAM_RADIANT).aliveEnemies = 5
+local pos1Carry = Mock.NewUnit({
+    name = "npc_dota_hero_antimage", team = TEAM_RADIANT, pid = 0,
+    hp = 1300, maxHp = 1400, netWorth = 7500, loc = Vector(-2000, -2000, 128),
+})
+Mock.world.heroes = { pos1Carry }
+Mock.world.currentBot = pos1Carry
+local farmD = FO.AdjustFarmDesire(pos1Carry, 0.62, 1)
+assertTrue(farmD >= 0.77, "AdjustFarmDesire keeps Pos 1 carry at >= 0.77 farm efficiency floor when safe")
+
+_G.GetNeutralSpawners   = origSpawners
+_G.GetLaneFrontAmount   = origLaneAmt
+_G.GetLaneFrontLocation = origLaneLoc
 end)()
 
 print(string.format("\n========================================"))

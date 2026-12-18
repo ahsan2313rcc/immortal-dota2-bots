@@ -476,6 +476,20 @@ function CMM.EvaluateAttackOrTeamfight(bot, isLaning, posRole)
         end
     end
 
+    -- D. COMBAT COMMITMENT HYSTERESIS (2.0s): prevent mode-thrashing between ATTACK and FARM/ROAM
+    --    mid-teamfight when a target briefly steps just beyond 1550u (NEVER overrides outnumbered 1v3 aborts!).
+    local prev = botPlans[pid]
+    if (not isLaning) and eCnt == 0 and prev and prev.target and (now - (prev.updatedAt or -999)) <= 2.0
+        and myHp >= 0.30
+        and U.IsValidEnemy(prev.target) and U.IsRealHero(prev.target) and not prev.target:IsInvulnerable()
+    then
+        local dPrev = U.Dist2D(bLoc, prev.target:GetLocation())
+        if dPrev <= 1850 and not isUnderEnemyTower(bot, prev.target:GetLocation()) then
+            prev.moveLoc = prev.target:GetLocation()
+            return math.max(0.84, (prev.desire or 0.86) - 0.02), prev
+        end
+    end
+
     botPlans[pid] = nil
     return 0.0, nil
 end

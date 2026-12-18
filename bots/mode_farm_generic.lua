@@ -103,6 +103,8 @@ function GetDesireHelper()
 		
 		shouldRunTime = X.ShouldRun(bot);
 		if shouldRunTime ~= 0
+			and not bot:IsCastingAbility()
+			and not bot:IsChanneling()
 		then
 			if runTime == 0 then 
 				runTime = DotaTime(); 
@@ -661,13 +663,13 @@ function Think()
 		end
 
 		if #nNeutrals >= 3 and cDist <= 600 and cDist > 240
-		   and ( bot:GetLevel() >= 10 or not nNeutrals[1]:IsAncientCreep())
+		   and ( bot:GetLevel() >= 7 or not nNeutrals[1]:IsAncientCreep())
 		then farmState = FARM_STATE_FARM end;
 
 		if farmState == FARM_STATE_NONE
 		   and ( J.IsValid(nNeutrals[1]) or #nNeutrals > 1)
 		   and not J.IsRoshan(nNeutrals[1])
-		   and ( bot:GetLevel() >= 10 or not nNeutrals[1]:IsAncientCreep())
+		   and ( bot:GetLevel() >= 7 or not nNeutrals[1]:IsAncientCreep())
 		then
 
 			if GetUnitToUnitDistance(bot,nNeutrals[1]) < bot:GetAttackRange() + 150
@@ -691,9 +693,9 @@ function Think()
 			end
 			
 		elseif  farmState == FARM_STATE_NONE
-				and (#nNeutrals == 0 and GetUnitToLocationDistance(bot, targetFarmLoc) < 600)
-		        and cDist > 240
-		        and ( not X.IsLocCanBeSeen(targetFarmLoc) or cDist > 600 )
+				and #nNeutrals == 0
+				and cDist > 240
+				and ( not X.IsLocCanBeSeen(targetFarmLoc) or cDist > 550 )
 			then
 				if J.IsValid(hLaneCreepList[1])
 				then

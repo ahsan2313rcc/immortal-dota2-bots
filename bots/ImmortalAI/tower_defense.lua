@@ -498,6 +498,12 @@ end
 --------------------------------------------------------------------------------
 function TD.ExecuteDefense(bot, lane, plan)
     if not U.IsValidUnit(bot) or not plan then return false end
+    if (bot.IsCastingAbility and bot:IsCastingAbility())
+        or (bot.IsUsingAbility and bot:IsUsingAbility())
+        or (bot.IsChanneling and bot:IsChanneling())
+    then
+        return true
+    end
     if plan.kind == "give_up_t1" then return false end
 
     -- 1. Coordinated Auto-TP behind threatened T1 / T2 / High Ground / Ancient

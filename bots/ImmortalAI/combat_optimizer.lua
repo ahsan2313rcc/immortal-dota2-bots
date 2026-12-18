@@ -259,22 +259,16 @@ end
 --------------------------------------------------------------------------------
 -- 1b. Pump-Faking & Anti-Whiff Cast-Point Canceling (Action_ClearActions)
 --------------------------------------------------------------------------------
+-- ONLY self-centered teamfight ultimates where 0 enemies in AoE is a 100% guaranteed whiff!
+-- Normal ground/skillshot spells (LSA, Split Earth, Ice Path, Fissure, Torrent, Hook, Spear)
+-- are legitimately cast on creeps, neutrals, Roshan, and fogged targets — NEVER cancel them!
 local ANTI_WHIFF_SPELLS = {
-    magnataur_reverse_polarity = { range = 430,  pumpFake = true },
-    tidehunter_ravage          = { range = 1200, pumpFake = false },
-    enigma_black_hole          = { range = 700,  pumpFake = false },
-    faceless_void_chronosphere = { range = 1050, pumpFake = false },
-    mars_arena_of_blood        = { range = 950,  pumpFake = false },
-    earthshaker_fissure        = { range = 1400, pumpFake = true },
-    lina_light_strike_array    = { range = 875,  pumpFake = true },
-    leshrac_split_earth        = { range = 825,  pumpFake = true },
-    jakiro_ice_path            = { range = 1350, pumpFake = true },
-    kunkka_torrent             = { range = 1500, pumpFake = true },
-    pudge_meat_hook            = { range = 1350, pumpFake = true },
-    mars_spear                 = { range = 1350, pumpFake = true },
-    nevermore_requiem          = { range = 950,  pumpFake = true },
-    bex_howling_mass           = { range = 900,  pumpFake = true },
-    bex_cosmic_horrors         = { range = 950,  pumpFake = true },
+    magnataur_reverse_polarity = { range = 430 },
+    tidehunter_ravage          = { range = 1200 },
+    enigma_black_hole          = { range = 700 },
+    faceless_void_chronosphere = { range = 1050 },
+    mars_arena_of_blood        = { range = 950 },
+    nevermore_requiem          = { range = 950 },
 }
 
 local BKB_BEFORE_CHANNEL_ULTS = {
@@ -283,7 +277,7 @@ local BKB_BEFORE_CHANNEL_ULTS = {
     "bex_howling_mass", "bex_shriek",
 }
 
-local lastPumpFake = {} -- [botKey..":"..abName] = timestamp
+local lastPumpFake = {} -- kept for ResetForTest compatibility
 
 function CO.ResetForTest()
     lastPumpFake = {}
@@ -293,9 +287,6 @@ function CO.TryCancelWhiffOrPumpFake(bot)
     if not U.IsValidUnit(bot) or not U.IsRealHero(bot) then return false, nil end
     if bot:IsChanneling() or U.IsHardDisabled(bot) then return false, nil end
 
-    -- CRITICAL Valve Engine Fix: NEVER check `bot:IsUsingAbility()` here!
-    -- `IsUsingAbility()` returns true while the hero is still WALKING into cast range,
-    -- which previously caused Action_ClearActions(true) to abort spells before cast!
     -- ONLY `bot:IsCastingAbility()` means the hero is genuinely in cast-point animation.
     local isCasting = (bot.IsCastingAbility and bot:IsCastingAbility()) == true
     if not isCasting then return false, nil end
@@ -306,57 +297,31 @@ function CO.TryCancelWhiffOrPumpFake(bot)
     local spec = ANTI_WHIFF_SPELLS[abName]
     if not spec then return false, nil end
 
-    local team = bot:GetTeam()
+    -- Never cancel spells while farming neutrals or fighting Roshan!
+    local mode = (bot.GetActiveMode and bot:GetActiveMode()) or 0
+    if mode == BOT_MODE_FARM or mode == BOT_MODE_ROSHAN then
+        return false, nil
+    end
+
     local bLoc = bot:GetLocation()
     local enemies = bot:GetNearbyHeroes(math.min(1600, spec.range + 220), true, BOT_MODE_NONE) or {}
 
     local validTargets = 0
-    local hasDisabledOrLow = false
-    local hasDodgeReadyEnemy = false
-
     for i = 1, #enemies do
         local e = enemies[i]
         if U.IsValidEnemy(e) and U.IsRealHero(e) and not U.IsInvulnerableOrProtected(e) then
             local d = U.Dist2D(bLoc, e:GetLocation())
             if d <= spec.range + 180 then
                 validTargets = validTargets + 1
-                if U.IsDisabled(e) or U.GetHealthPct(e) < 0.40 then
-                    hasDisabledOrLow = true
-                end
-                local prof = EI.GetEnemyProfile(e, team)
-                if prof.known and (prof.hasBKBReady or prof.hasEscapeReady) then
-                    hasDodgeReadyEnemy = true
-                end
             end
         end
     end
 
-    -- Rule A: Anti-Whiff Cancel — EVERY enemy blinked out / went invulnerable / died mid-cast!
+    -- Pure Anti-Whiff ONLY: EVERY enemy literally blinked out / went invulnerable / died mid-cast!
     if validTargets == 0 then
         if bot.Action_ClearActions then
             bot:Action_ClearActions(true)
             return true, "anti_whiff_" .. abName
-        end
-    end
-
-    -- Rule B: Intentional Offensive Pump-Fake ONLY in clean 1v1 non-ultimate setups!
-    -- NEVER cancel teamfight ultimates (Ravage, RP, Black Hole, Chrono, Requiem, Call) or
-    -- multi-enemy teamfight casts — landing the spell immediately wins teamfights!
-    local isUlt = (ab.IsUltimate and ab:IsUltimate())
-        or (abName == "axe_berserkers_call" or abName == "tidehunter_ravage"
-            or abName == "magnataur_reverse_polarity" or abName == "enigma_black_hole"
-            or abName == "nevermore_requiem" or abName == "faceless_void_chronosphere")
-    if spec.pumpFake and (not isUlt) and validTargets == 1 and hasDodgeReadyEnemy
-        and (not hasDisabledOrLow) and U.GetHealthPct(bot) >= 0.65
-    then
-        local now = getNow()
-        local bKey = tostring((bot.GetPlayerID and bot:GetPlayerID()) or bot:GetUnitName()) .. ":" .. abName
-        if (now - (lastPumpFake[bKey] or -999)) >= 18.0 then
-            lastPumpFake[bKey] = now
-            if bot.Action_ClearActions then
-                bot:Action_ClearActions(true)
-                return true, "pump_fake_" .. abName
-            end
         end
     end
 

@@ -172,8 +172,10 @@ function GetDesireHelper()
 	immortalRuneGankDir = nil
 	bUseImmortalPlay    = false
 
-	-- Instant micro: Skillshot dodge & AoE danger-zone escape (never causes wandering!)
-	if Playmaking and Playmaking.Evaluate then
+	-- Instant micro: Skillshot dodge & AoE danger-zone escape (never hijack mid-cast or mid-channel!)
+	if Playmaking and Playmaking.Evaluate
+		and not bot:IsCastingAbility() and not bot:IsChanneling()
+	then
 		local okP, pmDesire = pcall(Playmaking.Evaluate, bot, J.GetPosition(bot))
 		if okP and type(pmDesire) == "number" and pmDesire > 0 then
 			bUseImmortalPlay = true
@@ -208,12 +210,21 @@ function GetDesireHelper()
 		end
 	end
 
-	-- Support Opportunistic Camp Stacking (:48-:58) for Carry GPM/XPM acceleration!
+	-- Pro Laning Camp Pulling (Pos 5 Small Camp :15/:45 & Pos 4 Large Camp :17/:47)
+	if ImmortalObj and ImmortalObj.EvaluateLanePull then
+		local okPull, pullDir = pcall(ImmortalObj.EvaluateLanePull, bot, J.GetPosition(bot), J.Role and J.Role['availableCampTable'])
+		if okPull and pullDir and pullDir.active and pullDir.desire > 0 then
+			immortalObjDir = pullDir
+			return Clamp(pullDir.desire, 0, 0.84)
+		end
+	end
+
+	-- Support Opportunistic Camp Stacking (:46-:58) using live GetNeutralSpawners() from 1:45 onward!
 	if ImmortalObj and ImmortalObj.EvaluateSupportStack and #nInRangeEnemy == 0 then
 		local okSt, stDir = pcall(ImmortalObj.EvaluateSupportStack, bot, J.GetPosition(bot), J.Role and J.Role['availableCampTable'])
 		if okSt and stDir and stDir.active and stDir.desire > 0 then
 			immortalObjDir = stDir
-			return Clamp(stDir.desire, 0, 0.76)
+			return Clamp(stDir.desire, 0, 0.84)
 		end
 	end
 
